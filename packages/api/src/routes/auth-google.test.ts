@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { Hono } from 'hono'
+import { users } from '../db/schema'
+import { makeDb, makeKv } from '../test/harness'
 import type { AppEnv } from '../types'
 import { auth } from './auth'
 
@@ -24,5 +27,30 @@ describe('GET /google guard (creds optional)', () => {
   test('GET /callback with unset creds → 404 (never constructs Google)', async () => {
     const res = await auth.request('/callback?code=x&state=y', { method: 'GET' }, base)
     expect(res.status).toBe(404)
+  })
+})
+
+describe('POST /dev-login', () => {
+  test('a SUPERADMIN_EMAIL row linked to a real Google account → 409 link, not a 500', async () => {
+    const db = makeDb()
+    const env = {
+      ...base,
+      APP_URL: 'http://localhost:5173',
+      SUPERADMIN_EMAIL: 'owner@example.com',
+      GLANCE_SESSIONS: makeKv(),
+    } as unknown as AppEnv['Bindings']
+    await db.insert(users).values({ id: 'owner', email: 'owner@example.com', googleId: 'g-real', role: 'superadmin' })
+    const app = new Hono<AppEnv>()
+    app.use('*', async (c, next) => {
+      c.set('db', db)
+      await next()
+    })
+    app.route('/api/auth', auth)
+
+    const res = await app.request('/api/auth/dev-login', { method: 'POST' }, env)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'link' })
+    expect((await db.select().from(users))[0]?.googleId).toBe('g-real')
   })
 })
