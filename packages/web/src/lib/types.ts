@@ -17,6 +17,8 @@ export interface PublicConfig {
   googleEnabled: boolean
   // Provider label for the generic OIDC button ("Okta"); null when OIDC is not configured.
   oidcName: string | null
+  // Set by OIDC_AUTO_REDIRECT: skip the login page when OIDC is the only sign-in.
+  oidcAutoRedirect: boolean
   bootstrapAvailable: boolean
 }
 

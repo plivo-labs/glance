@@ -59,8 +59,14 @@ function terminalSteps(installCmd: string, host: string) {
   ]
 }
 
+// Query flags that keep the login page on screen even when it would redirect: a failed sign-in must
+// not loop, a signed-out user must not be signed straight back in, and `manual` is the way to the
+// first-run setup box.
+const STAY_ON_LOGIN = ['error', 'signed_out', 'manual']
+
 export async function loader({ request }: LoaderFunctionArgs) {
-  const next = safeNext(new URL(request.url).searchParams.get('next'))
+  const params = new URL(request.url).searchParams
+  const next = safeNext(params.get('next'))
   try {
     await api.get<Me>('/api/auth/me')
     return redirect(next ?? '/dashboard') // already signed in — honor the return URL
@@ -69,9 +75,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
       // Logged out: ask the server which login options to offer (Google, OIDC, first-run setup).
       // Degrade gracefully — a config blip must never take down the login page itself.
       try {
-        return await api.get<PublicConfig>('/api/config')
+        const config = await api.get<PublicConfig>('/api/config')
+        if (config.oidcAutoRedirect && config.oidcName !== null && !config.googleEnabled && !STAY_ON_LOGIN.some((k) => params.has(k))) {
+          window.location.replace(`/api/auth/oidc${next ? `?next=${encodeURIComponent(next)}` : ''}`)
+          return new Promise<never>(() => {}) // keep the page blank while the browser navigates away
+        }
+        return config
       } catch {
-        return { googleEnabled: false, oidcName: null, bootstrapAvailable: false } satisfies PublicConfig
+        return { googleEnabled: false, oidcName: null, oidcAutoRedirect: false, bootstrapAvailable: false } satisfies PublicConfig
       }
     }
     throw err

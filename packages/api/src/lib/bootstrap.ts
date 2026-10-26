@@ -69,6 +69,7 @@ export async function bootstrapDecision(input: BootstrapDecisionInput): Promise<
 export interface PublicConfigInput {
   googleEnabled: boolean
   oidcName: string | null
+  oidcAutoRedirect: boolean
   hasSuperadmin: boolean
   bootstrapTokenSet: boolean
 }
@@ -79,11 +80,13 @@ export interface PublicConfigInput {
 export function buildPublicConfig(input: PublicConfigInput): {
   googleEnabled: boolean
   oidcName: string | null
+  oidcAutoRedirect: boolean
   bootstrapAvailable: boolean
 } {
   return {
     googleEnabled: input.googleEnabled,
     oidcName: input.oidcName,
+    oidcAutoRedirect: input.oidcAutoRedirect,
     bootstrapAvailable: input.bootstrapTokenSet && !input.hasSuperadmin,
   }
 }
