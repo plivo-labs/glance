@@ -1,11 +1,8 @@
-import { OAuth2Client } from 'arctic'
 import type { Bindings } from '../types'
-import { OAUTH_SCOPES } from './oauth'
+import { OAUTH_SCOPES, OAuth2Client, type OAuthEndpoints } from './oauth'
 
-export interface OidcEndpoints {
+export interface OidcEndpoints extends OAuthEndpoints {
   issuer: string
-  authorization_endpoint: string
-  token_endpoint: string
   userinfo_endpoint?: string
   jwks_uri?: string
 }
@@ -38,12 +35,13 @@ export function oidcScopes(env: Bindings): string[] {
 }
 
 /** Call only when `isOidcEnabled`. redirectURI must be registered with the provider. */
-export function createOidc(env: Bindings): OAuth2Client {
+export function createOidc(env: Bindings, endpoints: OidcEndpoints): OAuth2Client {
   if (!isOidcEnabled(env)) throw new Error('OIDC is not configured')
   return new OAuth2Client(
     env.OIDC_CLIENT_ID as string,
     env.OIDC_CLIENT_SECRET as string,
     `${env.APP_URL}/api/auth/oidc/callback`,
+    endpoints,
   )
 }
 
