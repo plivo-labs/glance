@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { eq } from 'drizzle-orm'
 import { listNotifications, markRead } from '../db/notifications'
 import { resolveShareRole } from '../db/repo'
-import { notifications, sites as sitesTable } from '../db/schema'
+import { notifications, siteUserShares, sites as sitesTable } from '../db/schema'
 import { requireSameOrigin } from '../middleware/auth'
 import { makeDb, makeKv, seedSite, seedSpace, seedUser, seedUserShare } from '../test/harness'
 import type { AppEnv } from '../types'
@@ -59,6 +59,12 @@ describe('POST /access-request', () => {
   test('missing site → 404', async () => {
     const { app, env } = await setup()
     expect((await request(app, env, 'req', 'mine/nope')).status).toBe(404)
+  })
+
+  test('dedupe holds for requests sent at the same time', async () => {
+    const { db, app, env } = await setup()
+    await Promise.all([request(app, env), request(app, env), request(app, env)])
+    expect((await listNotifications(db, 'owner')).items).toHaveLength(1)
   })
 
   test('dedupe: one request per 24h, even after the owner read it', async () => {
@@ -134,6 +140,16 @@ describe('POST /access-requests/:id/approve', () => {
     const [row] = await db.select({ v: sitesTable.visibility }).from(sitesTable).where(eq(sitesTable.id, site))
     expect(row.v).toBe('team')
     expect((await listNotifications(db, 'owner')).items[0].snippet).toBe('team')
+  })
+
+  test('a resolved request is final: a replay after revoke is 409 and re-grants nothing', async () => {
+    const { db, app, env, site, id } = await requested()
+    await approve(app, env, id, 'user')
+    await db.delete(siteUserShares).where(eq(siteUserShares.userId, 'req'))
+    expect((await approve(app, env, id, 'user')).status).toBe(409)
+    expect((await approve(app, env, id, 'team')).status).toBe(409)
+    expect(await resolveShareRole(db, site, 'req')).toBeNull()
+    expect((await listNotifications(db, 'owner')).items[0].snippet).toBe('shared')
   })
 
   test('only the owner-recipient can approve; bad mode is 400', async () => {

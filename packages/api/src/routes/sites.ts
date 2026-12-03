@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, or, type SQL, sql } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import { type Context, Hono } from 'hono'
 import { createNotifications, usersEmailsByIds } from '../db/notifications'
@@ -509,27 +509,20 @@ sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGr
 
   // The request IS the notification row, so it is written before replying (a failed write is a 500,
   // never a false "Request sent"); only the Slack DM is best-effort. One request per actor+site per
-  // ACCESS_REQUEST_DEDUPE_MS, read or not (opening the bell marks everything read).
+  // ACCESS_REQUEST_DEDUPE_MS, read or not (opening the bell marks everything read) — checked and
+  // inserted in ONE statement so two racing requests can't both land (and both DM).
   const siteLabel = `${spaceSlug}/${siteSlug}`
-  const since = new Date(Date.now() - ACCESS_REQUEST_DEDUPE_MS).toISOString()
-  const [recent] = await db
-    .select({ id: notifications.id })
-    .from(notifications)
-    .where(
-      and(
-        eq(notifications.recipientId, site.ownerId),
-        eq(notifications.actorId, user.id),
-        eq(notifications.siteId, site.id),
-        eq(notifications.type, 'access_request'),
-        gt(notifications.createdAt, since),
-      ),
+  const now = new Date()
+  const since = new Date(now.getTime() - ACCESS_REQUEST_DEDUPE_MS).toISOString()
+  const inserted = await db.all<{ id: string }>(sql`
+    insert into notifications (id, recipientId, type, actorId, siteId, siteLabel, createdAt)
+    select ${crypto.randomUUID()}, ${site.ownerId}, 'access_request', ${user.id}, ${site.id}, ${siteLabel}, ${now.toISOString()}
+    where not exists (
+      select 1 from notifications where recipientId = ${site.ownerId} and actorId = ${user.id}
+        and siteId = ${site.id} and type = 'access_request' and createdAt > ${since}
     )
-    .limit(1)
-  if (recent) return c.json({ ok: true })
-  await createNotifications(db, [
-    { recipientId: site.ownerId, type: 'access_request', actorId: user.id, siteId: site.id, siteLabel },
-  ])
-  if (slackEnabled(c.env.SLACK_BOT_TOKEN)) {
+    returning id`)
+  if (inserted.length > 0 && slackEnabled(c.env.SLACK_BOT_TOKEN)) {
     await fireAndForget(
       c,
       (async () => {
@@ -553,7 +546,8 @@ sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGr
 // the bell. Bound to the notification's siteId (never its stale label), and additive: 'user' inserts
 // the requester's viewer row if absent (an existing role is kept; no whole-set replace to race), 'team'
 // opens the site to the team tier. The resolution is stored in the row's snippet so the bell hides
-// the buttons for good.
+// the buttons for good; it is claimed FIRST (pending → resolved, one statement), so a replay from a
+// stale tab is a 409 and can't re-grant access the owner has since revoked.
 sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, async (c) => {
   const user = c.get('user')
   const db = c.get('db')
@@ -575,7 +569,30 @@ sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, asy
     )
     .limit(1)
   if (!row?.actorId) return c.json({ error: 'not found' }, 404)
+  const id = c.req.param('id')
+  const claimed = await db
+    .update(notifications)
+    .set({ snippet: mode === 'team' ? 'team' : 'shared' })
+    .where(and(eq(notifications.id, id), isNull(notifications.snippet)))
+    .returning({ id: notifications.id })
+  if (claimed.length === 0) return c.json({ error: 'already resolved' }, 409)
 
+  try {
+    await grantAccessRequest(c, mode, { ...row, actorId: row.actorId })
+  } catch (err) {
+    // Un-claim so the owner can retry; the grant never half-applied (each mode is one write).
+    await db.update(notifications).set({ snippet: null }).where(eq(notifications.id, id))
+    throw err
+  }
+  return c.json({ ok: true })
+})
+
+async function grantAccessRequest(
+  c: Context<AppEnv>,
+  mode: 'user' | 'team',
+  row: { actorId: string; siteId: string; siteSlug: string; spaceSlug: string },
+): Promise<void> {
+  const db = c.get('db')
   if (mode === 'team') {
     await db.update(sitesTable).set({ visibility: 'team' }).where(eq(sitesTable.id, row.siteId))
   } else {
@@ -586,12 +603,7 @@ sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, asy
       .returning({ userId: siteUserShares.userId })
     await notifyForShare(c, row.siteId, `${row.spaceSlug}/${row.siteSlug}`, added.map((r) => r.userId))
   }
-  await db
-    .update(notifications)
-    .set({ snippet: mode === 'team' ? 'team' : 'shared' })
-    .where(eq(notifications.id, c.req.param('id')))
-  return c.json({ ok: true })
-})
+}
 
 // GET /api/sites/:spaceSlug/:siteSlug/shares — owner-only: current explicit share lists.
 sites.get('/:spaceSlug/:siteSlug/shares', requireAuth, async (c) => {
