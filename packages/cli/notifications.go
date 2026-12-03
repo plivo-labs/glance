@@ -97,6 +97,8 @@ func renderNotification(item notificationItem, now time.Time) string {
 		verb = "mentioned you on"
 	case "share":
 		verb = "shared"
+	case "access_request":
+		verb = "requested access to"
 	}
 	paren := timeAgo(item.CreatedAt, now)
 	if fp := strOr(item.FilePath, ""); fp != "" {
@@ -104,7 +106,15 @@ func renderNotification(item notificationItem, now time.Time) string {
 	}
 	s := fmt.Sprintf("%s %s %s %s (%s)\n",
 		marker, strOr(item.ActorName, "Someone"), verb, strOr(item.SiteLabel, "a site"), paren)
-	if snip := strOr(item.Snippet, ""); snip != "" {
+	snip := strOr(item.Snippet, "")
+	switch {
+	case item.Type == "access_request" && snip == "team":
+		s += "  shared with team\n"
+	case item.Type == "access_request" && snip == "shared":
+		s += "  shared with them\n"
+	case item.Type == "access_request":
+		s += "  pending: approve from the bell on the dashboard\n"
+	case snip != "":
 		s += fmt.Sprintf("  “%s”\n", snip)
 	}
 	return s
