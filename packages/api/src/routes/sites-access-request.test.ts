@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { Hono } from 'hono'
+import { eq } from 'drizzle-orm'
 import { listNotifications, markRead } from '../db/notifications'
+import { resolveShareRole } from '../db/repo'
+import { notifications, sites as sitesTable } from '../db/schema'
 import { requireSameOrigin } from '../middleware/auth'
 import { makeDb, makeKv, seedSite, seedSpace, seedUser, seedUserShare } from '../test/harness'
 import type { AppEnv } from '../types'
@@ -42,7 +45,7 @@ describe('POST /access-request', () => {
     expect(res.status).toBe(200)
     const { items } = await listNotifications(db, 'owner')
     expect(items).toHaveLength(1)
-    expect(items[0]).toMatchObject({ type: 'access_request', siteId: 'site', actorId: 'req', actorName: 'Bea Req', siteLabel: 'mine/doc' })
+    expect(items[0]).toMatchObject({ type: 'access_request', actorId: 'req', actorName: 'Bea Req', siteLabel: 'mine/doc' })
   })
 
   test('the owner, or a viewer who already reaches the site, gets 409 and raises nothing', async () => {
@@ -58,12 +61,13 @@ describe('POST /access-request', () => {
     expect((await request(app, env, 'req', 'mine/nope')).status).toBe(404)
   })
 
-  test('dedupe: repeats while unread raise nothing; once read, a new request lands', async () => {
+  test('dedupe: one request per 24h, even after the owner read it', async () => {
     const { db, app, env } = await setup()
     await request(app, env)
+    await markRead(db, 'owner')
     await request(app, env)
     expect((await listNotifications(db, 'owner')).items).toHaveLength(1)
-    await markRead(db, 'owner')
+    await db.update(notifications).set({ createdAt: new Date(Date.now() - 25 * 3600_000).toISOString() })
     await request(app, env)
     expect((await listNotifications(db, 'owner')).items).toHaveLength(2)
   })
@@ -86,5 +90,56 @@ describe('POST /access-request', () => {
     expect(posts).toHaveLength(1)
     expect(posts[0].channel).toBe('U-OWNER')
     expect(posts[0].text).toBe(`*Bea Req* requested access to *<${APP_URL}/dashboard|mine/doc>*`)
+  })
+})
+
+describe('POST /access-requests/:id/approve', () => {
+  const approve = (app: Hono<AppEnv>, env: AppEnv['Bindings'], id: string, mode: unknown, who = 'owner') =>
+    app.request(
+      `/api/sites/access-requests/${id}/approve`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer tok-${who}`, Origin: APP_URL, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      },
+      env,
+    )
+  async function requested() {
+    const s = await setup()
+    await request(s.app, s.env)
+    const [n] = (await listNotifications(s.db, 'owner')).items
+    return { ...s, id: n.id }
+  }
+
+  test("mode user: adds a viewer share, tells the requester, stores 'shared' on the request", async () => {
+    const { db, app, env, site, id } = await requested()
+    expect((await approve(app, env, id, 'user')).status).toBe(200)
+    expect(await resolveShareRole(db, site, 'req')).toBe('viewer')
+    expect((await listNotifications(db, 'req')).items.map((n) => n.type)).toEqual(['share'])
+    expect((await listNotifications(db, 'owner')).items[0].snippet).toBe('shared')
+    expect((await request(app, env)).status).toBe(409)
+  })
+
+  test('mode user keeps an existing editor role and raises no second share notification', async () => {
+    const { db, app, env, site, id } = await requested()
+    await seedUserShare(db, site, 'req', 'editor')
+    expect((await approve(app, env, id, 'user')).status).toBe(200)
+    expect(await resolveShareRole(db, site, 'req')).toBe('editor')
+    expect((await listNotifications(db, 'req')).items).toHaveLength(0)
+  })
+
+  test("mode team: site becomes team, request stores 'team'", async () => {
+    const { db, app, env, site, id } = await requested()
+    expect((await approve(app, env, id, 'team')).status).toBe(200)
+    const [row] = await db.select({ v: sitesTable.visibility }).from(sitesTable).where(eq(sitesTable.id, site))
+    expect(row.v).toBe('team')
+    expect((await listNotifications(db, 'owner')).items[0].snippet).toBe('team')
+  })
+
+  test('only the owner-recipient can approve; bad mode is 400', async () => {
+    const { db, app, env, site, id } = await requested()
+    expect((await approve(app, env, id, 'user', 'req')).status).toBe(404)
+    expect((await approve(app, env, id, 'admin')).status).toBe(400)
+    expect(await resolveShareRole(db, site, 'req')).toBeNull()
   })
 })

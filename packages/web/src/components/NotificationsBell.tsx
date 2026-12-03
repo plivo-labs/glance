@@ -79,6 +79,11 @@ function BellMenu({ initial }: { initial: NotificationList }) {
     navigate(notificationHref(n))
   }
 
+  // Keep an approval in the Bell's own state so reopening the menu shows it resolved, not the buttons.
+  function resolve(id: string, snippet: string) {
+    setData((d) => ({ ...d, items: d.items.map((x) => (x.id === id ? { ...x, snippet } : x)) }))
+  }
+
   return (
     <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -108,14 +113,14 @@ function BellMenu({ initial }: { initial: NotificationList }) {
                       <span className="block truncate">
                         <span className="font-medium">{label.actor}</span> {label.verb}
                       </span>
-                      {n.snippet && <span className="block truncate text-muted-foreground text-xs">{n.snippet}</span>}
+                      {n.snippet && n.type !== 'access_request' && <span className="block truncate text-muted-foreground text-xs">{n.snippet}</span>}
                       <span className="block text-muted-foreground text-xs">
                         {n.siteLabel ?? 'a site'} · {timeAgo(n.createdAt)}
                       </span>
                     </span>
                   </button>
-                  {n.type === 'access_request' && n.actorId && n.siteId && (
-                    <AccessRequestActions request={n} actorId={n.actorId} actorName={label.actor} />
+                  {n.type === 'access_request' && n.actorId && (
+                    <AccessRequestActions request={n} actorName={label.actor} onResolved={resolve} />
                   )}
                 </li>
               )
@@ -127,37 +132,41 @@ function BellMenu({ initial }: { initial: NotificationList }) {
   )
 }
 
-// The owner's answers to an access request: share with the requester (viewer), or open the site to
-// the whole team. Siblings of the item button (no nested buttons); the share PUT itself notifies the
-// requester. The row was already marked read when the bell opened.
-function AccessRequestActions({
+// The owner's answers to an access request: share with the requester (viewer), or, after a second
+// confirming click, open the site to the whole team. Siblings of the item button (no nested
+// buttons). Once approved (snippet set, stored server-side) only the outcome shows.
+export function AccessRequestActions({
   request,
-  actorId,
   actorName,
-}: { request: Notification; actorId: string; actorName: string }) {
-  const [state, setState] = useState<'idle' | 'busy' | 'shared' | 'failed'>('idle')
-  async function run(action: () => Promise<unknown>) {
+  onResolved,
+}: { request: Notification; actorName: string; onResolved: (id: string, snippet: string) => void }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'confirm-team' | 'failed'>('idle')
+  if (request.snippet) {
+    const done = request.snippet === 'team' ? 'Shared with team' : `Shared with ${actorName}`
+    return <p className="px-3 pb-2 pl-11 text-muted-foreground text-xs">{done}</p>
+  }
+  async function approve(mode: 'user' | 'team') {
     setState('busy')
     try {
-      await action()
-      setState('shared')
+      await accessRequests.approve(request.id, mode)
+      onResolved(request.id, mode === 'team' ? 'team' : 'shared')
     } catch {
       setState('failed')
     }
   }
-  if (state === 'shared') return <p className="px-3 pb-2 pl-11 text-muted-foreground text-xs">Shared</p>
+  const confirming = state === 'confirm-team'
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2 pl-11">
-      <Button size="sm" disabled={state === 'busy'} onClick={() => run(() => accessRequests.shareWithUser(request, actorId))}>
+      <Button size="sm" disabled={state === 'busy'} onClick={() => approve('user')}>
         Share with {actorName}
       </Button>
       <Button
         size="sm"
-        variant="outline"
+        variant={confirming ? 'destructive' : 'outline'}
         disabled={state === 'busy'}
-        onClick={() => run(() => accessRequests.shareWithTeam(request))}
+        onClick={() => (confirming ? approve('team') : setState('confirm-team'))}
       >
-        Share with team
+        {confirming ? 'Confirm share with team' : 'Share with team'}
       </Button>
       {state === 'failed' && <span className="text-destructive text-xs">Couldn't share. Try again.</span>}
     </div>

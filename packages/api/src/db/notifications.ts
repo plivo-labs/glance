@@ -45,12 +45,11 @@ export type NotificationView = {
   type: NotificationType
   actorId: string | null
   actorName: string | null // display name (name ?? email); null once the actor is deleted
-  siteId: string | null // null once the site is deleted; lets a client check siteLabel still names it
   siteLabel: string | null
   filePath: string | null
   threadId: string | null
   commentId: string | null
-  snippet: string | null
+  snippet: string | null // access_request: null while pending, then 'shared' | 'team' once approved
   read: boolean
   readAt: string | null
   createdAt: string
@@ -202,7 +201,6 @@ export async function listNotifications(
       type: notifications.type,
       actorId: notifications.actorId,
       actorName: sql<string | null>`coalesce(${users.name}, ${users.email})`.as('actorName'),
-      siteId: notifications.siteId,
       siteLabel: notifications.siteLabel,
       filePath: notifications.filePath,
       threadId: notifications.threadId,
@@ -230,7 +228,6 @@ export async function listNotifications(
     type: r.type,
     actorId: r.actorId,
     actorName: r.actorName,
-    siteId: r.siteId,
     siteLabel: r.siteLabel,
     filePath: r.filePath,
     threadId: r.threadId,
