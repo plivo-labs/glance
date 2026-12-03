@@ -133,9 +133,8 @@ function BellMenu({ initial }: { initial: NotificationList }) {
   )
 }
 
-// The owner's answers to an access request: share with the requester (viewer), or, after a second
-// confirming click, open the site to the whole team. Siblings of the item button (no nested
-// buttons). Once approved (snippet set, stored server-side) only the outcome shows.
+// Siblings of the item button (no nested buttons). Once approved (snippet set server-side) only the
+// outcome shows.
 export function AccessRequestActions({
   request,
   actorName,

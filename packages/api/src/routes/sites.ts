@@ -507,10 +507,8 @@ sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGr
   if (access.ok) return c.json({ error: 'already has access' }, 409)
   if (access.status !== 403) return c.json({ error: 'forbidden' }, access.status)
 
-  // The request IS the notification row, so it is written before replying (a failed write is a 500,
-  // never a false "Request sent"); only the Slack DM is best-effort. One request per actor+site per
-  // ACCESS_REQUEST_DEDUPE_MS, read or not (opening the bell marks everything read) — checked and
-  // inserted in ONE statement so two racing requests can't both land (and both DM).
+  // The request IS the notification row, written before replying (never a false "Request sent"); only
+  // the DM is best-effort. Dedupe check + insert are ONE statement so racing requests can't both land.
   const siteLabel = `${spaceSlug}/${siteSlug}`
   const now = new Date()
   const since = new Date(now.getTime() - ACCESS_REQUEST_DEDUPE_MS).toISOString()
@@ -543,10 +541,8 @@ sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGr
 })
 
 // POST /api/sites/access-requests/:id/approve {mode:'user'|'team'} — the owner answers a request from
-// the bell. Bound to the notification's siteId (never its stale label), and additive: 'user' inserts
-// the requester's viewer row if absent (an existing role is kept; no whole-set replace to race), 'team'
-// opens the site to the team tier. The resolution is stored in the row's snippet so the bell hides
-// the buttons for good, and a replay from a stale tab can't re-grant access since revoked.
+// the bell. Bound to the notification's siteId (never its stale label), and additive (an existing
+// role is kept; no whole-set replace to race). The resolution is stored in the row's snippet.
 sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, async (c) => {
   const user = c.get('user')
   const db = c.get('db')
