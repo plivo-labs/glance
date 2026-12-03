@@ -8,8 +8,9 @@ import { notificationLink } from './notification-link'
 /** Why a recipient is being notified — drives the message verb. Precedence (owner > participant >
  *  share) is resolved upstream in resolveCommentAudience; here each recipient carries one reason.
  *  `mention` recipients always carry reason='mention'. `shared` is the non-comment event: a site
- *  was just directly shared with the recipient (notifyForShare). */
-export type SlackReason = 'mention' | 'owner' | 'participant' | 'share' | 'shared'
+ *  was just directly shared with the recipient (notifyForShare). `access_request`: someone asked the
+ *  site owner for access (links to the dashboard, where the owner's bell is). */
+export type SlackReason = 'mention' | 'owner' | 'participant' | 'share' | 'shared' | 'access_request'
 
 /** KV + token + fetch handle every Slack HTTP helper needs. `token` optional: unset = kill-switch. */
 export type SlackHttpDeps = {
@@ -158,6 +159,7 @@ const VERB: Record<SlackReason, (siteLabel: string) => string> = {
   participant: (s) => `replied in a thread you commented on · ${s}`,
   share: (s) => `commented on ${s}`,
   shared: (s) => `shared ${s} with you`,
+  access_request: (s) => `requested access to ${s}`,
 }
 
 /** Build the Slack DM text: `*{actor}* {verb clause}` where the site label is a BOLD hyperlink
@@ -167,11 +169,11 @@ const VERB: Record<SlackReason, (siteLabel: string) => string> = {
  *  rides the site label — no trailing raw URL. */
 export function formatSlackMessage(input: SlackMessageInput, appUrl: string): string {
   const actor = `*${escapeSlack(input.actorName ?? input.actorEmail ?? 'Someone')}*`
-  const url = notificationLink(appUrl, {
-    siteLabel: input.siteLabel,
-    filePath: input.filePath,
-    threadId: input.threadId,
-  })
+  // The owner answers an access request from the bell, which lives on the dashboard, not the viewer.
+  const url =
+    input.reason === 'access_request'
+      ? `${appUrl.replace(/\/+$/, '')}/dashboard`
+      : notificationLink(appUrl, { siteLabel: input.siteLabel, filePath: input.filePath, threadId: input.threadId })
   const site = `*${slackLink(url, input.siteLabel)}*` // bold hyperlink
   const lines = [`${actor} ${VERB[input.reason](site)}`]
   const snippet = input.snippet ? escapeSlack(input.snippet).trim() : ''

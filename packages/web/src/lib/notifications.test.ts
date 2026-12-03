@@ -23,6 +23,10 @@ describe('W1 — notificationLabel: actor + verb for mention/comment', () => {
     })
   })
 
+  test('access_request → actor name and "requested access"', () => {
+    expect(notificationLabel({ type: 'access_request', actorName: 'Bea' })).toEqual({ actor: 'Bea', verb: 'requested access' })
+  })
+
   test('null actorName → "Someone" for both types', () => {
     expect(notificationLabel({ type: 'mention', actorName: null }).actor).toBe('Someone')
     expect(notificationLabel({ type: 'comment', actorName: null }).actor).toBe('Someone')

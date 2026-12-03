@@ -8,8 +8,15 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { UserAvatar } from '@/components/UserAvatar'
+import { ApiError } from '@/lib/api'
 import { notificationHref } from '@/lib/mentions'
-import { type Notification, type NotificationList, notificationLabel, notifications } from '@/lib/notifications'
+import {
+  accessRequests,
+  type Notification,
+  type NotificationList,
+  notificationLabel,
+  notifications,
+} from '@/lib/notifications'
 import { timeAgo } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
@@ -73,6 +80,11 @@ function BellMenu({ initial }: { initial: NotificationList }) {
     navigate(notificationHref(n))
   }
 
+  // Keep an approval in the Bell's own state so reopening the menu shows it resolved, not the buttons.
+  function resolve(id: string, snippet: string) {
+    setData((d) => ({ ...d, items: d.items.map((x) => (x.id === id ? { ...x, snippet } : x)) }))
+  }
+
   return (
     <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -102,12 +114,15 @@ function BellMenu({ initial }: { initial: NotificationList }) {
                       <span className="block truncate">
                         <span className="font-medium">{label.actor}</span> {label.verb}
                       </span>
-                      {n.snippet && <span className="block truncate text-muted-foreground text-xs">{n.snippet}</span>}
+                      {n.snippet && n.type !== 'access_request' && <span className="block truncate text-muted-foreground text-xs">{n.snippet}</span>}
                       <span className="block text-muted-foreground text-xs">
                         {n.siteLabel ?? 'a site'} · {timeAgo(n.createdAt)}
                       </span>
                     </span>
                   </button>
+                  {n.type === 'access_request' && n.actorId && (
+                    <AccessRequestActions request={n} actorName={label.actor} onResolved={resolve} />
+                  )}
                 </li>
               )
             })}
@@ -115,5 +130,47 @@ function BellMenu({ initial }: { initial: NotificationList }) {
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+// Siblings of the item button (no nested buttons). Once approved (snippet set server-side) only the
+// outcome shows.
+export function AccessRequestActions({
+  request,
+  actorName,
+  onResolved,
+}: { request: Notification; actorName: string; onResolved: (id: string, snippet: string) => void }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'confirm-team' | 'failed' | 'handled'>('idle')
+  if (request.snippet) {
+    const done = request.snippet === 'team' ? 'Shared with team' : `Shared with ${actorName}`
+    return <p className="px-3 pb-2 pl-11 text-muted-foreground text-xs">{done}</p>
+  }
+  // 409: approved elsewhere (another tab); retrying can never succeed.
+  if (state === 'handled') return <p className="px-3 pb-2 pl-11 text-muted-foreground text-xs">Already handled</p>
+  async function approve(mode: 'user' | 'team') {
+    setState('busy')
+    try {
+      await accessRequests.approve(request.id, mode)
+      onResolved(request.id, mode === 'team' ? 'team' : 'shared')
+    } catch (err) {
+      setState(err instanceof ApiError && err.status === 409 ? 'handled' : 'failed')
+    }
+  }
+  const confirming = state === 'confirm-team'
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-3 pb-2 pl-11">
+      <Button size="sm" disabled={state === 'busy'} onClick={() => approve('user')}>
+        Share with {actorName}
+      </Button>
+      <Button
+        size="sm"
+        variant={confirming ? 'destructive' : 'outline'}
+        disabled={state === 'busy'}
+        onClick={() => (confirming ? approve('team') : setState('confirm-team'))}
+      >
+        {confirming ? 'Confirm share with team' : 'Share with team'}
+      </Button>
+      {state === 'failed' && <span className="text-destructive text-xs">Couldn't share. Try again.</span>}
+    </div>
   )
 }

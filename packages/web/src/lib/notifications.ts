@@ -7,14 +7,14 @@ import type { WhatsNewList } from '@/lib/whatsNew'
 
 export interface Notification {
   id: string
-  type: 'mention' | 'comment' | 'share'
+  type: 'mention' | 'comment' | 'share' | 'access_request'
   actorId: string | null
   actorName: string | null // display name (name ?? email); null once the actor is deleted
   siteLabel: string | null // "space/slug"
   filePath: string | null
   threadId: string | null
   commentId: string | null
-  snippet: string | null
+  snippet: string | null // access_request: null while pending, then 'shared' | 'team' once approved
   read: boolean
   readAt: string | null
   createdAt: string
@@ -23,7 +23,14 @@ export interface Notification {
 export function notificationLabel(n: Pick<Notification, 'type' | 'actorName'>): { actor: string; verb: string } {
   return {
     actor: n.actorName ?? 'Someone',
-    verb: n.type === 'comment' ? 'commented' : n.type === 'share' ? 'shared a site with you' : 'mentioned you',
+    verb:
+      n.type === 'comment'
+        ? 'commented'
+        : n.type === 'share'
+          ? 'shared a site with you'
+          : n.type === 'access_request'
+            ? 'requested access'
+            : 'mentioned you',
   }
 }
 
@@ -47,4 +54,12 @@ export const notifications = {
   list: () => api.get<NotificationList>('/api/notifications'),
   // Mark read: pass ids for specific rows (click-through), omit to mark ALL read (opening the bell).
   markRead: (ids?: string[]) => api.post<{ ok: true }>('/api/notifications/read', ids ? { ids } : {}),
+}
+
+// Access requests. The requester raises one from the 403 page ("space/slug"); the owner approves it
+// from the bell: share with the requester ('user') or open the site to the whole team ('team').
+export const accessRequests = {
+  request: (siteLabel: string) => api.post<{ ok: true }>(`/api/sites/${siteLabel}/access-request`),
+  approve: (id: string, mode: 'user' | 'team') =>
+    api.post<{ ok: true }>(`/api/sites/access-requests/${id}/approve`, { mode }),
 }

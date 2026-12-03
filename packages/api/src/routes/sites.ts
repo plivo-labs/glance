@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, or, type SQL, sql } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import { type Context, Hono } from 'hono'
 import { createNotifications, usersEmailsByIds } from '../db/notifications'
@@ -16,7 +16,15 @@ import {
   sharedSiteRoles,
 } from '../db/repo'
 import type { Visibility } from '../db/schema'
-import { files as filesTable, siteStars, sites as sitesTable, spaces, users } from '../db/schema'
+import {
+  files as filesTable,
+  notifications,
+  siteStars,
+  siteUserShares,
+  sites as sitesTable,
+  spaces,
+  users,
+} from '../db/schema'
 import { canReplace, checkAccess } from '../lib/access'
 import { isTheme } from '../themes/registry'
 import { batchAll, chunk, D1_MAX_IN, FEED_ID_CHUNK } from '../lib/d1'
@@ -41,6 +49,7 @@ import type { AppEnv, SessionUser } from '../types'
 // relative sub-resources, so it must outlast a real viewing session — 5min broke long views
 // and lazily-loaded assets. Re-minted on every viewer load.
 const CONTENT_TOKEN_TTL = 60 * 60 // 1h
+const ACCESS_REQUEST_DEDUPE_MS = 24 * 60 * 60 * 1000
 
 export const sites = new Hono<AppEnv>()
 
@@ -441,12 +450,15 @@ export function parseShareGrants(body: unknown): { users: ShareUser[]; groupIds:
  *  share — never group grants, never re-grants, never the actor. Mirrors notifyForComment: the
  *  whole body rides fireAndForget with a catch-all, so a notification fault never blocks or fails
  *  the share that already committed. */
-async function notifyForShare(c: Context<AppEnv>, siteId: string, recipientIds: string[]): Promise<void> {
+async function notifyForShare(
+  c: Context<AppEnv>,
+  siteId: string,
+  siteLabel: string,
+  recipientIds: string[],
+): Promise<void> {
   if (recipientIds.length === 0) return
   const actor = c.get('user')
   const db = c.get('db')
-  const { spaceSlug, siteSlug } = c.req.param()
-  const siteLabel = `${spaceSlug}/${siteSlug}`
   await fireAndForget(
     c,
     (async () => {
@@ -479,6 +491,104 @@ async function notifyForShare(c: Context<AppEnv>, siteId: string, recipientIds: 
     })(),
   )
 }
+
+// POST /api/sites/:spaceSlug/:siteSlug/access-request — a signed-in viewer the site 403s asks its
+// owner for access: an in-app `access_request` notification + a Slack DM to the owner. Only a 403
+// is requestable (owner / already-reaches → 409; expired/archived keep their 410). One request per
+// actor+site per 24h, read or unread, so the button can't spam the owner.
+sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGrant, async (c) => {
+  const user = c.get('user')
+  const db = c.get('db')
+  const { spaceSlug, siteSlug } = c.req.param()
+  const { facts } = await fetchAccessFacts(db, spaceSlug, siteSlug, user.id)
+  const site = facts.site
+  if (!site) return c.json({ error: 'not found' }, 404)
+  const access = checkAccess(site, user, facts.isMember, isSharedFromFacts(facts))
+  if (access.ok) return c.json({ error: 'already has access' }, 409)
+  if (access.status !== 403) return c.json({ error: 'forbidden' }, access.status)
+
+  // The request IS the notification row, written before replying (never a false "Request sent"); only
+  // the DM is best-effort. Dedupe check + insert are ONE statement so racing requests can't both land.
+  const siteLabel = `${spaceSlug}/${siteSlug}`
+  const now = new Date()
+  const since = new Date(now.getTime() - ACCESS_REQUEST_DEDUPE_MS).toISOString()
+  const inserted = await db.all<{ id: string }>(sql`
+    insert into notifications (id, recipientId, type, actorId, siteId, siteLabel, createdAt)
+    select ${crypto.randomUUID()}, ${site.ownerId}, 'access_request', ${user.id}, ${site.id}, ${siteLabel}, ${now.toISOString()}
+    where not exists (
+      select 1 from notifications where recipientId = ${site.ownerId} and actorId = ${user.id}
+        and siteId = ${site.id} and type = 'access_request' and createdAt > ${since}
+    )
+    returning id`)
+  if (inserted.length > 0 && slackEnabled(c.env.SLACK_BOT_TOKEN)) {
+    await fireAndForget(
+      c,
+      (async () => {
+        try {
+          const emails = await usersEmailsByIds(db, [site.ownerId])
+          await deliverSlack(
+            slackDepsFromEnv(c.env),
+            { actorName: user.name, actorEmail: user.email, siteLabel, filePath: null, threadId: null, snippet: null },
+            [{ id: site.ownerId, email: emails.get(site.ownerId) ?? null, reason: 'access_request' }],
+          )
+        } catch {
+          // Best-effort, like notifyForShare: a Slack fault never fails the stored request.
+        }
+      })(),
+    )
+  }
+  return c.json({ ok: true })
+})
+
+// POST /api/sites/access-requests/:id/approve {mode:'user'|'team'} — the owner answers a request from
+// the bell. Bound to the notification's siteId (never its stale label), and additive (an existing
+// role is kept; no whole-set replace to race). The resolution is stored in the row's snippet.
+sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, async (c) => {
+  const user = c.get('user')
+  const db = c.get('db')
+  const body = (await c.req.json().catch(() => null)) as { mode?: unknown } | null
+  const mode = body?.mode
+  if (mode !== 'user' && mode !== 'team') return c.json({ error: 'invalid mode' }, 400)
+  const [row] = await db
+    .select({ actorId: notifications.actorId, siteId: sitesTable.id, siteSlug: sitesTable.slug, spaceSlug: spaces.slug })
+    .from(notifications)
+    .innerJoin(sitesTable, eq(sitesTable.id, notifications.siteId))
+    .innerJoin(spaces, eq(spaces.id, sitesTable.spaceId))
+    .where(
+      and(
+        eq(notifications.id, c.req.param('id')),
+        eq(notifications.recipientId, user.id),
+        eq(notifications.type, 'access_request'),
+        eq(sitesTable.ownerId, user.id),
+      ),
+    )
+    .limit(1)
+  if (!row?.actorId) return c.json({ error: 'not found' }, 404)
+  const id = c.req.param('id')
+  // Grant and claim in ONE batch (D1 runs it as a transaction), both gated on the request still
+  // pending: a replay is a 409 that grants nothing, and a failure leaves neither half applied.
+  const pending = sql`exists (select 1 from notifications where id = ${id} and snippet is null)`
+  const grant =
+    mode === 'team'
+      ? db.update(sitesTable).set({ visibility: 'team' }).where(and(eq(sitesTable.id, row.siteId), pending))
+      : db
+          .insert(siteUserShares)
+          .select(sql`select ${row.siteId}, ${row.actorId}, 'viewer' where ${pending}`)
+          .onConflictDoNothing()
+          .returning({ userId: siteUserShares.userId })
+  const claim = db
+    .update(notifications)
+    .set({ snippet: mode === 'team' ? 'team' : 'shared' })
+    .where(and(eq(notifications.id, id), isNull(notifications.snippet)))
+    .returning({ id: notifications.id })
+  const [granted, claimed] = await db.batch([grant, claim])
+  if (claimed.length === 0) return c.json({ error: 'already resolved' }, 409)
+  if (mode === 'user') {
+    const added = (granted as { userId: string }[]).map((r) => r.userId)
+    await notifyForShare(c, row.siteId, `${row.spaceSlug}/${row.siteSlug}`, added)
+  }
+  return c.json({ ok: true })
+})
 
 // GET /api/sites/:spaceSlug/:siteSlug/shares — owner-only: current explicit share lists.
 sites.get('/:spaceSlug/:siteSlug/shares', requireAuth, async (c) => {
@@ -547,6 +657,7 @@ sites.put('/:spaceSlug/:siteSlug/shares', requireAuth, requireControlGrant, asyn
   await notifyForShare(
     c,
     site.id,
+    `${spaceSlug}/${siteSlug}`,
     validUsers.map((u) => u.userId).filter((id) => !prior.has(id) && id !== user.id),
   )
   return c.json({

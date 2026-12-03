@@ -193,6 +193,26 @@ func TestRenderNotificationShare(t *testing.T) {
 	}
 }
 
+func TestRenderNotificationAccessRequest(t *testing.T) {
+	name := "Ada"
+	site := "team/doc"
+	now := time.Date(2026, 7, 16, 12, 5, 0, 0, time.UTC)
+	for snippet, tail := range map[string]string{
+		"":       "  pending: approve from the bell on the dashboard\n",
+		"shared": "  shared with them\n",
+		"team":   "  shared with team\n",
+	} {
+		snip := snippet
+		got := renderNotification(notificationItem{
+			Type: "access_request", ActorName: &name, SiteLabel: &site, Snippet: &snip, CreatedAt: "2026-07-16T12:00:00Z",
+		}, now)
+		want := "● Ada requested access to team/doc (5m ago)\n" + tail
+		if got != want {
+			t.Fatalf("renderNotification access_request %q = %q, want %q", snippet, got, want)
+		}
+	}
+}
+
 func TestTimeAgo(t *testing.T) {
 	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
 	cases := []struct {

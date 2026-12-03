@@ -1,9 +1,10 @@
-import { Link, type LoaderFunctionArgs, type RouteObject, redirect, useRouteError } from 'react-router'
+import { useState } from 'react'
+import { Link, type LoaderFunctionArgs, type RouteObject, redirect, useParams, useRouteError } from 'react-router'
 import { AppShell } from './components/AppShell'
 import { Button } from './components/ui/button'
 import { api, ApiError } from './lib/api'
 import { skipSearchOnlyRevalidation } from './lib/nav'
-import { EMPTY_NOTIFICATIONS, type RootData, notifications } from './lib/notifications'
+import { accessRequests, EMPTY_NOTIFICATIONS, type RootData, notifications } from './lib/notifications'
 import type { Me } from './lib/types'
 import { EMPTY_WHATS_NEW, whatsNew } from './lib/whatsNew'
 
@@ -35,20 +36,41 @@ function RootError() {
     410: { title: 'Site unavailable', body: 'This site has expired or been archived by an admin.' },
   }
   const info = (status && map[status]) || { title: 'Something went wrong', body: 'Please try again.' }
+  // A 403 on a site route (the viewer) can be answered by asking the owner for access.
+  const { space, site } = useParams()
+  const requestable = status === 403 && space && site ? `${space}/${site}` : null
+  const [request, setRequest] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
+  async function requestAccess(siteLabel: string) {
+    setRequest('sending')
+    try {
+      await accessRequests.request(siteLabel)
+      setRequest('sent')
+    } catch {
+      setRequest('failed')
+    }
+  }
   return (
     <div className="flex min-h-screen flex-col items-center justify-center px-6 text-center">
       {/* plivo.com's error page: a small brand label over an ink display headline */}
       <div className="text-brand-text text-kicker">{status ? `${status} error` : 'error'}</div>
       <h1 className="mt-4 text-headline">{info.title}</h1>
       <p className="mt-3 text-muted-foreground">{info.body}</p>
-      <Button asChild className="mt-6">
-        <Link to="/dashboard">Back to dashboard</Link>
-      </Button>
+      <div className="mt-6 flex gap-2">
+        {requestable && (
+          <Button disabled={request === 'sending' || request === 'sent'} onClick={() => requestAccess(requestable)}>
+            {request === 'sent' ? 'Request sent' : 'Request access'}
+          </Button>
+        )}
+        <Button asChild variant={requestable ? 'outline' : 'default'}>
+          <Link to="/dashboard">Back to dashboard</Link>
+        </Button>
+      </div>
+      {request === 'failed' && <p className="mt-3 text-destructive text-sm">Couldn't send the request. Try again.</p>}
     </div>
   )
 }
 
-export { rootLoader as _rootLoader }
+export { rootLoader as _rootLoader, RootError }
 export type { LoaderFunctionArgs }
 
 // Split out from the entry file (main.tsx) so a test can assert on route ORDER without importing

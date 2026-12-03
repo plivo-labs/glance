@@ -158,6 +158,8 @@ A revoked key stops authenticating immediately. One documented exception: a
 | `GET` | `/api/sites/:space/:site/stats` | Last-30-day view counts (owner only; counts, no viewer names) |
 | `GET` | `/api/sites/:space/:site/shares` | Current shares |
 | `PUT` | `/api/sites/:space/:site/shares` ✱ | Replace shares |
+| `POST` | `/api/sites/:space/:site/access-request` ✱ | Ask the owner for access (only when the site 403s you; one per 24h) |
+| `POST` | `/api/sites/access-requests/:id/approve` ✱ | Owner approves a request: `{"mode":"user"}` (viewer share) or `{"mode":"team"}` |
 | `PATCH` | `/api/sites/:space/:site` ✱ | Rename / change visibility / theme / expiry (`expires`: `7d`, `2026-12-31`, `none`) |
 | `POST` | `/api/sites/:space/:site/move` ✱ | Move to another space |
 | `POST` | `/api/sites/:space/:site/fork` ✱ | Fork |
