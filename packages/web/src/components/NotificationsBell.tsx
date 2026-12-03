@@ -8,6 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { UserAvatar } from '@/components/UserAvatar'
+import { ApiError } from '@/lib/api'
 import { notificationHref } from '@/lib/mentions'
 import {
   accessRequests,
@@ -140,18 +141,20 @@ export function AccessRequestActions({
   actorName,
   onResolved,
 }: { request: Notification; actorName: string; onResolved: (id: string, snippet: string) => void }) {
-  const [state, setState] = useState<'idle' | 'busy' | 'confirm-team' | 'failed'>('idle')
+  const [state, setState] = useState<'idle' | 'busy' | 'confirm-team' | 'failed' | 'handled'>('idle')
   if (request.snippet) {
     const done = request.snippet === 'team' ? 'Shared with team' : `Shared with ${actorName}`
     return <p className="px-3 pb-2 pl-11 text-muted-foreground text-xs">{done}</p>
   }
+  // 409: approved elsewhere (another tab); retrying can never succeed.
+  if (state === 'handled') return <p className="px-3 pb-2 pl-11 text-muted-foreground text-xs">Already handled</p>
   async function approve(mode: 'user' | 'team') {
     setState('busy')
     try {
       await accessRequests.approve(request.id, mode)
       onResolved(request.id, mode === 'team' ? 'team' : 'shared')
-    } catch {
-      setState('failed')
+    } catch (err) {
+      setState(err instanceof ApiError && err.status === 409 ? 'handled' : 'failed')
     }
   }
   const confirming = state === 'confirm-team'

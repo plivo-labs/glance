@@ -62,6 +62,14 @@ describe('AccessRequestActions', () => {
     expect(screen.getByRole('button', { name: 'Share with Bea' })).toBeTruthy()
   })
 
+  test('a 409 (approved in another tab) shows Already handled, no buttons', async () => {
+    stubFetch(409)
+    render(<AccessRequestActions request={request(null)} actorName="Bea" onResolved={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Share with Bea' }))
+    expect(await screen.findByText('Already handled')).toBeTruthy()
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   test('an approved request shows the outcome, no buttons', () => {
     render(<AccessRequestActions request={request('team')} actorName="Bea" onResolved={() => {}} />)
     expect(screen.getByText('Shared with team')).toBeTruthy()

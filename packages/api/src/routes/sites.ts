@@ -494,8 +494,8 @@ async function notifyForShare(
 
 // POST /api/sites/:spaceSlug/:siteSlug/access-request — a signed-in viewer the site 403s asks its
 // owner for access: an in-app `access_request` notification + a Slack DM to the owner. Only a 403
-// is requestable (owner / already-reaches → 409; expired/archived keep their 410). An UNREAD request
-// from the same actor for the same site is not repeated, so the button can't spam the owner.
+// is requestable (owner / already-reaches → 409; expired/archived keep their 410). One request per
+// actor+site per 24h, read or unread, so the button can't spam the owner.
 sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGrant, async (c) => {
   const user = c.get('user')
   const db = c.get('db')
@@ -546,8 +546,7 @@ sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGr
 // the bell. Bound to the notification's siteId (never its stale label), and additive: 'user' inserts
 // the requester's viewer row if absent (an existing role is kept; no whole-set replace to race), 'team'
 // opens the site to the team tier. The resolution is stored in the row's snippet so the bell hides
-// the buttons for good; it is claimed FIRST (pending → resolved, one statement), so a replay from a
-// stale tab is a 409 and can't re-grant access the owner has since revoked.
+// the buttons for good, and a replay from a stale tab can't re-grant access since revoked.
 sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, async (c) => {
   const user = c.get('user')
   const db = c.get('db')
@@ -570,40 +569,30 @@ sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, asy
     .limit(1)
   if (!row?.actorId) return c.json({ error: 'not found' }, 404)
   const id = c.req.param('id')
-  const claimed = await db
+  // Grant and claim in ONE batch (D1 runs it as a transaction), both gated on the request still
+  // pending: a replay is a 409 that grants nothing, and a failure leaves neither half applied.
+  const pending = sql`exists (select 1 from notifications where id = ${id} and snippet is null)`
+  const grant =
+    mode === 'team'
+      ? db.update(sitesTable).set({ visibility: 'team' }).where(and(eq(sitesTable.id, row.siteId), pending))
+      : db
+          .insert(siteUserShares)
+          .select(sql`select ${row.siteId}, ${row.actorId}, 'viewer' where ${pending}`)
+          .onConflictDoNothing()
+          .returning({ userId: siteUserShares.userId })
+  const claim = db
     .update(notifications)
     .set({ snippet: mode === 'team' ? 'team' : 'shared' })
     .where(and(eq(notifications.id, id), isNull(notifications.snippet)))
     .returning({ id: notifications.id })
+  const [granted, claimed] = await db.batch([grant, claim])
   if (claimed.length === 0) return c.json({ error: 'already resolved' }, 409)
-
-  try {
-    await grantAccessRequest(c, mode, { ...row, actorId: row.actorId })
-  } catch (err) {
-    // Un-claim so the owner can retry; the grant never half-applied (each mode is one write).
-    await db.update(notifications).set({ snippet: null }).where(eq(notifications.id, id))
-    throw err
+  if (mode === 'user') {
+    const added = (granted as { userId: string }[]).map((r) => r.userId)
+    await notifyForShare(c, row.siteId, `${row.spaceSlug}/${row.siteSlug}`, added)
   }
   return c.json({ ok: true })
 })
-
-async function grantAccessRequest(
-  c: Context<AppEnv>,
-  mode: 'user' | 'team',
-  row: { actorId: string; siteId: string; siteSlug: string; spaceSlug: string },
-): Promise<void> {
-  const db = c.get('db')
-  if (mode === 'team') {
-    await db.update(sitesTable).set({ visibility: 'team' }).where(eq(sitesTable.id, row.siteId))
-  } else {
-    const added = await db
-      .insert(siteUserShares)
-      .values({ siteId: row.siteId, userId: row.actorId, role: 'viewer' })
-      .onConflictDoNothing()
-      .returning({ userId: siteUserShares.userId })
-    await notifyForShare(c, row.siteId, `${row.spaceSlug}/${row.siteSlug}`, added.map((r) => r.userId))
-  }
-}
 
 // GET /api/sites/:spaceSlug/:siteSlug/shares — owner-only: current explicit share lists.
 sites.get('/:spaceSlug/:siteSlug/shares', requireAuth, async (c) => {
