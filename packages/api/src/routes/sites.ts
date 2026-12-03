@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, or, type SQL, sql } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import { type Context, Hono } from 'hono'
 import { createNotifications, usersEmailsByIds } from '../db/notifications'
@@ -16,7 +16,7 @@ import {
   sharedSiteRoles,
 } from '../db/repo'
 import type { Visibility } from '../db/schema'
-import { files as filesTable, siteStars, sites as sitesTable, spaces, users } from '../db/schema'
+import { files as filesTable, notifications, siteStars, sites as sitesTable, spaces, users } from '../db/schema'
 import { canReplace, checkAccess } from '../lib/access'
 import { isTheme } from '../themes/registry'
 import { batchAll, chunk, D1_MAX_IN, FEED_ID_CHUNK } from '../lib/d1'
@@ -479,6 +479,58 @@ async function notifyForShare(c: Context<AppEnv>, siteId: string, recipientIds: 
     })(),
   )
 }
+
+// POST /api/sites/:spaceSlug/:siteSlug/access-request — a signed-in viewer the site 403s asks its
+// owner for access: an in-app `access_request` notification + a Slack DM to the owner. Only a 403
+// is requestable (owner / already-reaches → 409; expired/archived keep their 410). An UNREAD request
+// from the same actor for the same site is not repeated, so the button can't spam the owner.
+sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGrant, async (c) => {
+  const user = c.get('user')
+  const db = c.get('db')
+  const { spaceSlug, siteSlug } = c.req.param()
+  const { facts } = await fetchAccessFacts(db, spaceSlug, siteSlug, user.id)
+  const site = facts.site
+  if (!site) return c.json({ error: 'not found' }, 404)
+  const access = checkAccess(site, user, facts.isMember, isSharedFromFacts(facts))
+  if (access.ok) return c.json({ error: 'already has access' }, 409)
+  if (access.status !== 403) return c.json({ error: 'forbidden' }, access.status)
+
+  const siteLabel = `${spaceSlug}/${siteSlug}`
+  await fireAndForget(
+    c,
+    (async () => {
+      try {
+        const [pending] = await db
+          .select({ id: notifications.id })
+          .from(notifications)
+          .where(
+            and(
+              eq(notifications.recipientId, site.ownerId),
+              eq(notifications.actorId, user.id),
+              eq(notifications.siteId, site.id),
+              eq(notifications.type, 'access_request'),
+              isNull(notifications.readAt),
+            ),
+          )
+          .limit(1)
+        if (pending) return
+        await createNotifications(db, [
+          { recipientId: site.ownerId, type: 'access_request', actorId: user.id, siteId: site.id, siteLabel },
+        ])
+        if (!slackEnabled(c.env.SLACK_BOT_TOKEN)) return
+        const emails = await usersEmailsByIds(db, [site.ownerId])
+        await deliverSlack(
+          slackDepsFromEnv(c.env),
+          { actorName: user.name, actorEmail: user.email, siteLabel, filePath: null, threadId: null, snippet: null },
+          [{ id: site.ownerId, email: emails.get(site.ownerId) ?? null, reason: 'access_request' }],
+        )
+      } catch {
+        // Best-effort, like notifyForShare: a notification fault never fails the request.
+      }
+    })(),
+  )
+  return c.json({ ok: true })
+})
 
 // GET /api/sites/:spaceSlug/:siteSlug/shares — owner-only: current explicit share lists.
 sites.get('/:spaceSlug/:siteSlug/shares', requireAuth, async (c) => {
