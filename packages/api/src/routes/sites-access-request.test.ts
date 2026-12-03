@@ -42,7 +42,7 @@ describe('POST /access-request', () => {
     expect(res.status).toBe(200)
     const { items } = await listNotifications(db, 'owner')
     expect(items).toHaveLength(1)
-    expect(items[0]).toMatchObject({ type: 'access_request', actorId: 'req', actorName: 'Bea Req', siteLabel: 'mine/doc' })
+    expect(items[0]).toMatchObject({ type: 'access_request', siteId: 'site', actorId: 'req', actorName: 'Bea Req', siteLabel: 'mine/doc' })
   })
 
   test('the owner, or a viewer who already reaches the site, gets 409 and raises nothing', async () => {

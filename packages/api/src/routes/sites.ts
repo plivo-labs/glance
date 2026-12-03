@@ -495,40 +495,43 @@ sites.post('/:spaceSlug/:siteSlug/access-request', requireAuth, requireControlGr
   if (access.ok) return c.json({ error: 'already has access' }, 409)
   if (access.status !== 403) return c.json({ error: 'forbidden' }, access.status)
 
+  // The request IS the notification row, so it is written before replying (a failed write is a 500,
+  // never a false "Request sent"); only the Slack DM is best-effort.
   const siteLabel = `${spaceSlug}/${siteSlug}`
-  await fireAndForget(
-    c,
-    (async () => {
-      try {
-        const [pending] = await db
-          .select({ id: notifications.id })
-          .from(notifications)
-          .where(
-            and(
-              eq(notifications.recipientId, site.ownerId),
-              eq(notifications.actorId, user.id),
-              eq(notifications.siteId, site.id),
-              eq(notifications.type, 'access_request'),
-              isNull(notifications.readAt),
-            ),
+  const [pending] = await db
+    .select({ id: notifications.id })
+    .from(notifications)
+    .where(
+      and(
+        eq(notifications.recipientId, site.ownerId),
+        eq(notifications.actorId, user.id),
+        eq(notifications.siteId, site.id),
+        eq(notifications.type, 'access_request'),
+        isNull(notifications.readAt),
+      ),
+    )
+    .limit(1)
+  if (pending) return c.json({ ok: true })
+  await createNotifications(db, [
+    { recipientId: site.ownerId, type: 'access_request', actorId: user.id, siteId: site.id, siteLabel },
+  ])
+  if (slackEnabled(c.env.SLACK_BOT_TOKEN)) {
+    await fireAndForget(
+      c,
+      (async () => {
+        try {
+          const emails = await usersEmailsByIds(db, [site.ownerId])
+          await deliverSlack(
+            slackDepsFromEnv(c.env),
+            { actorName: user.name, actorEmail: user.email, siteLabel, filePath: null, threadId: null, snippet: null },
+            [{ id: site.ownerId, email: emails.get(site.ownerId) ?? null, reason: 'access_request' }],
           )
-          .limit(1)
-        if (pending) return
-        await createNotifications(db, [
-          { recipientId: site.ownerId, type: 'access_request', actorId: user.id, siteId: site.id, siteLabel },
-        ])
-        if (!slackEnabled(c.env.SLACK_BOT_TOKEN)) return
-        const emails = await usersEmailsByIds(db, [site.ownerId])
-        await deliverSlack(
-          slackDepsFromEnv(c.env),
-          { actorName: user.name, actorEmail: user.email, siteLabel, filePath: null, threadId: null, snippet: null },
-          [{ id: site.ownerId, email: emails.get(site.ownerId) ?? null, reason: 'access_request' }],
-        )
-      } catch {
-        // Best-effort, like notifyForShare: a notification fault never fails the request.
-      }
-    })(),
-  )
+        } catch {
+          // Best-effort, like notifyForShare: a Slack fault never fails the stored request.
+        }
+      })(),
+    )
+  }
   return c.json({ ok: true })
 })
 

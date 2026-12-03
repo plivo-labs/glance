@@ -10,6 +10,7 @@ export interface Notification {
   type: 'mention' | 'comment' | 'share' | 'access_request'
   actorId: string | null
   actorName: string | null // display name (name ?? email); null once the actor is deleted
+  siteId: string | null // null once the site is deleted
   siteLabel: string | null // "space/slug"
   filePath: string | null
   threadId: string | null
@@ -56,16 +57,38 @@ export const notifications = {
   markRead: (ids?: string[]) => api.post<{ ok: true }>('/api/notifications/read', ids ? { ids } : {}),
 }
 
-// Access requests. `siteLabel` is "space/slug". The requester raises one from the 403 page; the owner
-// answers from the bell by adding them as a viewer (PUT /shares replaces the whole set, so read it
-// first and append) or by opening the site to the whole team.
+// Access requests. The requester raises one from the 403 page ("space/slug"); the owner answers from
+// the bell by adding them as a viewer or by opening the site to the whole team.
+type AccessRequest = Pick<Notification, 'siteId' | 'siteLabel'>
+
+// The label is captured at request time; refuse to act if it now names another site (moved, or
+// deleted and its slug reused), so an approval never lands on the wrong site.
+async function liveSitePath(n: AccessRequest): Promise<string> {
+  const path = `/api/sites/${n.siteLabel}`
+  const site = n.siteId && n.siteLabel ? await api.get<{ id: string }>(path) : null
+  if (!site || site.id !== n.siteId) throw new Error('site moved or deleted')
+  return path
+}
+
+// PUT /shares replaces the whole set, so two approvals racing in this tab would drop one grant:
+// run them one at a time. shortcut: per-tab only; a server-side additive grant is the upgrade if
+// owners approve from several tabs at once.
+let queue: Promise<unknown> = Promise.resolve()
+const serial = <T>(job: () => Promise<T>): Promise<T> => {
+  const run = queue.then(job, job)
+  queue = run.catch(() => {})
+  return run
+}
+
 export const accessRequests = {
   request: (siteLabel: string) => api.post<{ ok: true }>(`/api/sites/${siteLabel}/access-request`),
-  shareWithUser: async (siteLabel: string, userId: string) => {
-    const path = `/api/sites/${siteLabel}/shares`
-    const current = await api.get<ShareSet>(path)
-    if (current.users.some((u) => u.id === userId)) return
-    await api.put(path, { users: [...current.users, { id: userId, role: 'viewer' }], groupIds: current.groupIds })
-  },
-  shareWithTeam: (siteLabel: string) => api.patch(`/api/sites/${siteLabel}`, { visibility: 'team' }),
+  shareWithUser: (n: AccessRequest, userId: string) =>
+    serial(async () => {
+      const path = `${await liveSitePath(n)}/shares`
+      const current = await api.get<ShareSet>(path)
+      if (current.users.some((u) => u.id === userId)) return
+      await api.put(path, { users: [...current.users, { id: userId, role: 'viewer' }], groupIds: current.groupIds })
+    }),
+  shareWithTeam: (n: AccessRequest) =>
+    serial(async () => api.patch(await liveSitePath(n), { visibility: 'team' })),
 }

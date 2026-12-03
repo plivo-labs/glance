@@ -114,8 +114,8 @@ function BellMenu({ initial }: { initial: NotificationList }) {
                       </span>
                     </span>
                   </button>
-                  {n.type === 'access_request' && n.actorId && n.siteLabel && (
-                    <AccessRequestActions siteLabel={n.siteLabel} actorId={n.actorId} actorName={label.actor} />
+                  {n.type === 'access_request' && n.actorId && n.siteId && (
+                    <AccessRequestActions request={n} actorId={n.actorId} actorName={label.actor} />
                   )}
                 </li>
               )
@@ -130,7 +130,11 @@ function BellMenu({ initial }: { initial: NotificationList }) {
 // The owner's answers to an access request: share with the requester (viewer), or open the site to
 // the whole team. Siblings of the item button (no nested buttons); the share PUT itself notifies the
 // requester. The row was already marked read when the bell opened.
-function AccessRequestActions({ siteLabel, actorId, actorName }: { siteLabel: string; actorId: string; actorName: string }) {
+function AccessRequestActions({
+  request,
+  actorId,
+  actorName,
+}: { request: Notification; actorId: string; actorName: string }) {
   const [state, setState] = useState<'idle' | 'busy' | 'shared' | 'failed'>('idle')
   async function run(action: () => Promise<unknown>) {
     setState('busy')
@@ -144,14 +148,14 @@ function AccessRequestActions({ siteLabel, actorId, actorName }: { siteLabel: st
   if (state === 'shared') return <p className="px-3 pb-2 pl-11 text-muted-foreground text-xs">Shared</p>
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2 pl-11">
-      <Button size="sm" disabled={state === 'busy'} onClick={() => run(() => accessRequests.shareWithUser(siteLabel, actorId))}>
+      <Button size="sm" disabled={state === 'busy'} onClick={() => run(() => accessRequests.shareWithUser(request, actorId))}>
         Share with {actorName}
       </Button>
       <Button
         size="sm"
         variant="outline"
         disabled={state === 'busy'}
-        onClick={() => run(() => accessRequests.shareWithTeam(siteLabel))}
+        onClick={() => run(() => accessRequests.shareWithTeam(request))}
       >
         Share with team
       </Button>
