@@ -173,6 +173,17 @@ auth.get('/oidc', async (c) => {
 
 auth.get('/oidc/callback', async (c) => {
   if (!isOidcEnabled(c.env)) return c.notFound()
+  // The provider sends the browser back with `error` instead of a code when it refuses the sign-in,
+  // for instance access_denied for a user who is not assigned to the application.
+  const providerError = c.req.query('error')
+  if (providerError) {
+    deleteCookie(c, OAUTH_COOKIE, { path: '/', secure: true })
+    const detail = c.req.query('error_description') ?? ''
+    console.warn(
+      `oidc: provider refused the sign-in: ${JSON.stringify(providerError.slice(0, 60))} ${JSON.stringify(detail.slice(0, 200))}`,
+    )
+    return c.redirect('/login?error=denied')
+  }
   const round = await finishOauth(c, 'oidc')
   if ('error' in round) return c.redirect(`/login?error=${round.error}`)
 
