@@ -148,7 +148,7 @@ and set these `vars` on the main worker:
 | `OIDC_ADMIN_GROUP` | `glance.admins` | members are superadmin, everyone else is a member; turns role sync on |
 | `OIDC_GROUP_PREFIX` | `glance.` | turns on group-space sync, see below |
 
-The id_token must carry `email_verified: true` and an email in `ALLOWED_HD` (the allowed email domain), plus a `sub`, and `azp` when it has several audiences. The provider must accept `client_secret_basic` at its token endpoint — arctic does not do `client_secret_post`. Entra ID does not send `email_verified` by default, so it needs a claims-mapping policy (or an optional claim) before it can sign anyone in here.
+The id_token must carry `email_verified: true` and an email in `ALLOWED_HD` (the allowed email domain), plus a `sub`, and `azp` when it has several audiences. The provider must accept `client_secret_basic` at its token endpoint — Glance does not do `client_secret_post`. Entra ID does not send `email_verified` by default, so it needs a claims-mapping policy (or an optional claim) before it can sign anyone in here.
 
 A user is matched on `<issuer> <sub>`, so a changed issuer never matches someone else's subject. When that misses, the account with the same verified email is adopted **only if it has no identity yet** (a bootstrap admin, say). An email that already belongs to a Google account, or to a superadmin, is refused unless `OIDC_LINK_EXISTING=1`; a stored subject is never overwritten. A refused email lands on `/login?error=link`; a user recreated at the provider is let in the same way as for Google above, on `oidcSub`.
 

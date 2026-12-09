@@ -1,4 +1,3 @@
-import { CodeChallengeMethod, decodeIdToken, generateCodeVerifier, generateState } from 'arctic'
 import { and, eq, isNull, or } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
@@ -9,7 +8,7 @@ import { NEWEST_RELEASE_DATE } from '../whats-new/catalog'
 import { requireAuth } from '../middleware/auth'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
-import { createGoogle, isGoogleEnabled, OAUTH_SCOPES } from '../lib/oauth'
+import { createGoogle, decodeIdToken, isGoogleEnabled, OAUTH_SCOPES, randomToken } from '../lib/oauth'
 import {
   acceptedOidcEmail,
   createOidc,
@@ -72,12 +71,12 @@ type OauthState = { provider: OauthProvider; state: string; codeVerifier: string
 async function beginOauth(
   c: Context<AppEnv>,
   provider: OauthProvider,
-  build: (state: string, codeVerifier: string) => URL,
+  build: (state: string, codeVerifier: string) => Promise<URL>,
 ): Promise<Response> {
-  const state = generateState()
-  const codeVerifier = generateCodeVerifier()
+  const state = randomToken()
+  const codeVerifier = randomToken()
   const next = safeNext(c.req.query('next')) // carried through the round-trip in the signed cookie
-  const url = build(state, codeVerifier)
+  const url = await build(state, codeVerifier)
   const payload: OauthState = { provider, state, codeVerifier, next }
   await setSignedCookie(c, OAUTH_COOKIE, JSON.stringify(payload), c.env.SESSION_SECRET, {
     httpOnly: true,
@@ -112,8 +111,8 @@ async function finishOauth(
 
 auth.get('/google', async (c) => {
   if (!isGoogleEnabled(c.env)) return c.notFound()
-  return beginOauth(c, 'google', (state, codeVerifier) => {
-    const url = createGoogle(c.env).createAuthorizationURL(state, codeVerifier, OAUTH_SCOPES)
+  return beginOauth(c, 'google', async (state, codeVerifier) => {
+    const url = await createGoogle(c.env).createAuthorizationURL(state, codeVerifier, OAUTH_SCOPES)
     url.searchParams.set('hd', c.env.ALLOWED_HD) // UX hint only; the hd claim is verified server-side
     return url
   })
@@ -127,7 +126,7 @@ auth.get('/callback', async (c) => {
   let claims: GoogleClaims
   try {
     const tokens = await createGoogle(c.env).validateAuthorizationCode(round.code, round.stored.codeVerifier)
-    claims = decodeIdToken(tokens.idToken()) as unknown as GoogleClaims
+    claims = decodeIdToken(tokens.idToken) as unknown as GoogleClaims
   } catch {
     return c.redirect('/login?error=exchange')
   }
@@ -161,13 +160,7 @@ auth.get('/oidc', async (c) => {
     return c.redirect('/login?error=oauth')
   }
   return beginOauth(c, 'oidc', (state, codeVerifier) =>
-    createOidc(c.env).createAuthorizationURLWithPKCE(
-      endpoints.authorization_endpoint,
-      state,
-      CodeChallengeMethod.S256,
-      codeVerifier,
-      oidcScopes(c.env),
-    ),
+    createOidc(c.env, endpoints).createAuthorizationURL(state, codeVerifier, oidcScopes(c.env)),
   )
 })
 
@@ -179,12 +172,8 @@ auth.get('/oidc/callback', async (c) => {
   let claims: OidcClaims
   try {
     const endpoints = await discoverOidc(c.env)
-    const tokens = await createOidc(c.env).validateAuthorizationCode(
-      endpoints.token_endpoint,
-      round.code,
-      round.stored.codeVerifier,
-    )
-    claims = await withUserinfo(decodeIdToken(tokens.idToken()) as OidcClaims, endpoints, tokens.accessToken())
+    const tokens = await createOidc(c.env, endpoints).validateAuthorizationCode(round.code, round.stored.codeVerifier)
+    claims = await withUserinfo(decodeIdToken(tokens.idToken) as OidcClaims, endpoints, tokens.accessToken)
   } catch (err) {
     console.error('oidc: token exchange failed', err)
     return c.redirect('/login?error=exchange')
