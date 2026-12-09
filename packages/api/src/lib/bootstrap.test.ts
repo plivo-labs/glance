@@ -93,24 +93,45 @@ describe('bootstrapDecision (pure)', () => {
 describe('buildPublicConfig (pure)', () => {
   test('config-shape: bootstrapAvailable iff token set AND no superadmin; googleEnabled + oidcName passthrough', () => {
     expect(
-      buildPublicConfig({ googleEnabled: true, oidcName: null, hasSuperadmin: false, bootstrapTokenSet: true }),
+      buildPublicConfig({
+        googleEnabled: true,
+        oidcName: null,
+        oidcAutoRedirect: false,
+        hasSuperadmin: false,
+        bootstrapTokenSet: true,
+      }),
     ).toEqual({
       googleEnabled: true,
       oidcName: null,
+      oidcAutoRedirect: false,
       bootstrapAvailable: true,
     })
     expect(
-      buildPublicConfig({ googleEnabled: false, oidcName: 'Okta', hasSuperadmin: true, bootstrapTokenSet: true }),
+      buildPublicConfig({
+        googleEnabled: false,
+        oidcName: 'Okta',
+        oidcAutoRedirect: true,
+        hasSuperadmin: true,
+        bootstrapTokenSet: true,
+      }),
     ).toEqual({
       googleEnabled: false,
       oidcName: 'Okta',
+      oidcAutoRedirect: true,
       bootstrapAvailable: false,
     })
     expect(
-      buildPublicConfig({ googleEnabled: false, oidcName: null, hasSuperadmin: false, bootstrapTokenSet: false }),
+      buildPublicConfig({
+        googleEnabled: false,
+        oidcName: null,
+        oidcAutoRedirect: false,
+        hasSuperadmin: false,
+        bootstrapTokenSet: false,
+      }),
     ).toEqual({
       googleEnabled: false,
       oidcName: null,
+      oidcAutoRedirect: false,
       bootstrapAvailable: false,
     })
   })

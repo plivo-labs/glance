@@ -142,6 +142,7 @@ and set these `vars` on the main worker:
 | `OIDC_ISSUER` | `https://yourcompany.okta.com` | required; must equal the `issuer` in its `/.well-known/openid-configuration`, and every endpoint it publishes must be `https:` |
 | `OIDC_CLIENT_ID` | `0oa1b2c3d4` | required |
 | `OIDC_PROVIDER_NAME` | `Okta` | button label, default `SSO` |
+| `OIDC_AUTO_REDIRECT` | `1` | when OIDC is the only sign-in, `/login` goes straight to the provider; an error, a sign-out or `/login?manual` keeps the page |
 | `OIDC_SCOPES` | `openid profile email` | default `openid profile email` |
 | `OIDC_LINK_EXISTING` | `1` | allow an OIDC identity to adopt an existing account by email (see below); off by default |
 | `OIDC_GROUPS_CLAIM` | `groups` | id_token claim holding group names, default `groups` |

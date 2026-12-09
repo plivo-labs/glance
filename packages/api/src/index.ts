@@ -117,6 +117,7 @@ app.get('/api/config', async (c) =>
     buildPublicConfig({
       googleEnabled: isGoogleEnabled(c.env),
       oidcName: isOidcEnabled(c.env) ? oidcProviderName(c.env) : null,
+      oidcAutoRedirect: c.env.OIDC_AUTO_REDIRECT === '1',
       hasSuperadmin: await superadminExists(c.get('db')),
       bootstrapTokenSet: Boolean(c.env.BOOTSTRAP_TOKEN),
     }),

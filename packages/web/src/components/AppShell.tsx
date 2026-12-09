@@ -45,7 +45,7 @@ export function AppShell() {
     try {
       await api.post('/api/auth/logout')
     } finally {
-      window.location.href = '/login'
+      window.location.href = '/login?signed_out=1'
     }
   }
 
