@@ -1,3 +1,4 @@
+import { contentOrigin } from '../lib/content-origin'
 import { Hono } from 'hono'
 import { containsToken, PdfPageNotFound, parsePdfQuery, pdfDisposition, pdfPagePath, pdfPlan, type PdfRenderRequest, redactToken } from '../lib/pdf'
 import { pdfPrintOnlyReason } from '../lib/pdf-preflight'
@@ -59,7 +60,7 @@ sitePdf.get('/:space/:site/pdf', async (c) => {
   const token = await signToken(c.env.CONTENT_TOKEN_SECRET, user.id, `${space}/${siteSlug}`, PDF_TOKEN_TTL_SEC)
   // The token is minted for this site, but a relative link can climb out of it (../other-site/), so
   // the rewrite covers the whole tokened origin and sends every such link to the viewer.
-  const tokenRoot = `${c.env.CONTENT_URL}/_t/${token}/`
+  const tokenRoot = `${contentOrigin(c.env, site.id)}/_t/${token}/`
   try {
     const pdf = await render({
       url: `${tokenRoot}${space}/${siteSlug}/${pagePath}`,

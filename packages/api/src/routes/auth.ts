@@ -1,9 +1,9 @@
 import { CodeChallengeMethod, decodeIdToken, generateCodeVerifier, generateState } from 'arctic'
-import { and, eq, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie'
-import { events, users } from '../db/schema'
+import { events, sites as sitesTable, users } from '../db/schema'
 import { bootstrapSuperadminByEmail, createPersonalSpace, superadminStatus, toSessionUser } from '../db/repo'
 import { NEWEST_RELEASE_DATE } from '../whats-new/catalog'
 import { requireAuth } from '../middleware/auth'
@@ -11,7 +11,7 @@ import { isAiEnabled } from '../lib/ai'
 import { canPublishPublicly, publicSitesEnabled } from '../lib/public-sites'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
-import { movedSpaces } from '../lib/moved-spaces'
+import { MovedSpacesUnavailable, movedSpaces } from '../lib/moved-spaces'
 import {
   acceptedGoogleEmail,
   createGoogle,
@@ -318,7 +318,7 @@ auth.post('/bootstrap', async (c) => {
     c.env.SUPERADMIN_EMAIL,
     null,
     NEWEST_RELEASE_DATE,
-    await movedSpaces(c.env),
+    await movedSpaces(c.env, { fresh: true }),
   )
   await createSession(c, user)
   await c.env.GLANCE_SESSIONS.put(BOOTSTRAP_COMPLETE_KEY, '1')
@@ -440,9 +440,10 @@ export function findOrCreateUser(
 }
 
 /** A sign-in the identity rules refuse. `link` = this verified email already belongs to another
- *  identity; `sso` = the account's access is managed by a provider that must sign it in. */
+ *  identity; `sso` = the account's access is managed by a provider that must sign it in; `closed` =
+ *  the deploy is not ready to take new accounts (see `assertOpenForSignup`). */
 export class SignInRefused extends Error {
-  constructor(readonly reason: 'link' | 'sso') {
+  constructor(readonly reason: 'link' | 'sso' | 'closed') {
     super(`sign-in refused: ${reason}`)
   }
 }
@@ -453,8 +454,39 @@ async function signingIn(c: Context<AppEnv>, create: () => Promise<SessionUser>)
     return await create()
   } catch (err) {
     if (err instanceof SignInRefused) return c.redirect(`/login?error=${err.reason}`)
+    // The reserved-names list could not be read, so no personal space can be handed out.
+    if (err instanceof MovedSpacesUnavailable) return c.redirect('/login?error=closed')
     throw err
   }
+}
+
+/** A deploy that opens sign-up must not still hold `team` sites: that tier means "everyone signed
+ *  in", which was the company and is about to be anyone. Nothing can store it once sign-up is open,
+ *  so the only way rows exist is a deploy switched over with them. Until the operator moves them
+ *  (DEPLOY.md), no NEW account is created; the people who were already here sign in as before. */
+async function assertOpenForSignup(db: AppEnv['Variables']['db'], env: Bindings): Promise<void> {
+  if (!isOpenSignup(env)) return
+  // Every status is named so the (status, visibility, updatedAt) index answers this without a scan.
+  const leftover = await db
+    .select({ id: sitesTable.id })
+    .from(sitesTable)
+    .where(and(inArray(sitesTable.status, ['active', 'archived', 'expired']), eq(sitesTable.visibility, 'team')))
+    .limit(1)
+  if (leftover.length > 0) throw new SignInRefused('closed')
+}
+
+/** The mark a session carries when sign-in showed the holder controls the mailbox today: the
+ *  provider is the deploy's own (OIDC), or Google vouched for it (googleProvesMailbox). Only an
+ *  open-signup deploy needs it (a single-domain one required `hd` to get in), so only there is it
+ *  set, and what reads it (lib/public-sites.ts) fails closed without it. */
+function mailboxMark(
+  env: Bindings,
+  provider: OauthProvider,
+  claims: { hd?: string },
+  email: string,
+): { mailboxProven?: true } {
+  if (!isOpenSignup(env)) return {}
+  return provider === 'oidc' || googleProvesMailbox(env, claims, email) ? { mailboxProven: true } : {}
 }
 
 /** Signs in the user whose stored subject is `claims.sub`, else the account with this (verified)
@@ -505,12 +537,14 @@ async function findOrCreateIdentity(
       .where(and(eq(users.id, existing.id), or(isNull(subjectColumn), eq(subjectColumn, subject))))
       .returning({ id: users.id })
     if (updated.length === 0) throw new SignInRefused('link')
-    return toSessionUser({ ...existing, name })
+    return { ...toSessionUser({ ...existing, name }), ...mailboxMark(env, provider, claims, email) }
   }
+
+  await assertOpenForSignup(db, env)
 
   // Read BEFORE the insert: if this fails, no row exists yet and the next sign-in starts over. Read
   // after it, a failure would leave an account the `existing` branch above accepts with no space.
-  const reserved = await movedSpaces(env)
+  const reserved = await movedSpaces(env, { fresh: true })
   const id = crypto.randomUUID()
   const role = email === env.SUPERADMIN_EMAIL.toLowerCase() ? 'superadmin' : 'member'
   // New signups start caught up on release notes (watermark = newest), so they don't land on an
@@ -525,7 +559,7 @@ async function findOrCreateIdentity(
     lastSeenReleaseAt: NEWEST_RELEASE_DATE,
   })
   await createPersonalSpace(db, id, email, reserved)
-  return { id, email, name: claims.name ?? null, role }
+  return { id, email, name: claims.name ?? null, role, ...mailboxMark(env, provider, claims, email) }
 }
 
 /** The rules for adopting an existing row by its (provider-verified) email, i.e. linking a second

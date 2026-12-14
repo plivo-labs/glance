@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
-import { spaces as spacesTable, users as usersTable } from '../db/schema'
+import { sites as sitesTable, spaces as spacesTable, users as usersTable } from '../db/schema'
 import worker from '../index'
 import { MOVED_SPACES_KEY } from '../lib/moved-spaces'
 import { makeDb, makeKv } from '../test/harness'
@@ -150,6 +150,60 @@ describe('moved spaces: the names stay taken', () => {
     // Everyone else signs up as before, hd or not.
     const member = await findOrCreateUser(fresh, env, { sub: 'm', email: 'someone@corp.io', email_verified: true } as never, 'someone@corp.io')
     expect(member.role).toBe('member')
+  })
+
+  test('open sign-up: no new account while team pages from the company era remain', async () => {
+    const db = makeDb()
+    const env = { APP_URL, SUPERADMIN_EMAIL: 'boss@example.com', ALLOWED_HD: '*', GLANCE_SESSIONS: makeKv() } as unknown as AppEnv['Bindings']
+    // An account from before the switch, with a team page.
+    await db.insert(usersTable).values({ id: 'old', email: 'old@corp.io', googleId: 'g-old@corp.io', role: 'member' })
+    await db.insert(spacesTable).values({ id: 'sp', slug: 'old', name: 'old', type: 'personal', createdBy: 'old' })
+    await db.insert(sitesTable).values({ id: 's', spaceId: 'sp', ownerId: 'old', slug: 'doc', visibility: 'team' })
+    await expect(signUp(db, env, 'stranger@gmail.com')).rejects.toThrow('sign-in refused: closed')
+    expect(await db.select().from(usersTable)).toHaveLength(1)
+    // The people already here still sign in.
+    expect((await signUp(db, env, 'old@corp.io')).id).toBe('old')
+    // Once the operator has moved the page off `team`, sign-up opens.
+    await db.update(sitesTable).set({ visibility: 'members' }).where(eq(sitesTable.id, 's'))
+    expect((await signUp(db, env, 'stranger@gmail.com')).role).toBe('member')
+    // A single-domain deploy keeps its team pages and its sign-ups.
+    const company = makeDb()
+    await company.insert(usersTable).values({ id: 'old', email: 'old@corp.io', googleId: 'x', role: 'member' })
+    await company.insert(spacesTable).values({ id: 'sp', slug: 'old', name: 'old', type: 'personal', createdBy: 'old' })
+    await company.insert(sitesTable).values({ id: 's', spaceId: 'sp', ownerId: 'old', slug: 'doc', visibility: 'team' })
+    expect((await signUp(company, { ...env, ALLOWED_HD: 'corp.io' }, 'new@corp.io')).role).toBe('member')
+  })
+
+  test('open sign-up: the session is marked when the mailbox was proven, and only then', async () => {
+    const db = makeDb()
+    const env = { APP_URL, SUPERADMIN_EMAIL: 'boss@example.com', ALLOWED_HD: '*', GLANCE_SESSIONS: makeKv() } as unknown as AppEnv['Bindings']
+    const signIn = (email: string, hd?: string) =>
+      findOrCreateUser(db, env, { sub: `g-${email}-${hd ?? 'none'}`, email, email_verified: true, hd } as never, email)
+    expect((await signIn('ada@corp.io', 'corp.io')).mailboxProven).toBe(true)
+    expect((await signIn('eve@gmail.com')).mailboxProven).toBe(true)
+    expect('mailboxProven' in (await signIn('mallory@other.io'))).toBe(false)
+    // A single-domain deploy never sets it: nothing there reads it.
+    const company = await findOrCreateUser(makeDb(), { ...env, ALLOWED_HD: 'corp.io' }, { sub: 'c', email: 'c@corp.io', email_verified: true, hd: 'corp.io' } as never, 'c@corp.io')
+    expect('mailboxProven' in company).toBe(false)
+  })
+
+  test('with the list unreadable, nobody gets a space: sign-up is refused and so is creating one', async () => {
+    const db = makeDb()
+    const env = {
+      APP_URL,
+      SUPERADMIN_EMAIL: 'boss@example.com',
+      ALLOWED_HD: '*',
+      MOVED_SPACES_ORIGIN: ELSEWHERE,
+      GLANCE_SESSIONS: makeKv(), // the origin is set but the list was never written
+    } as unknown as AppEnv['Bindings']
+    await expect(signUp(db, env, 'alice@gmail.com')).rejects.toThrow('moved spaces list unavailable')
+    expect(await db.select().from(usersTable)).toHaveLength(0)
+
+    const ctx = makeRouteApp()
+    await mintUser(ctx.db, ctx.kv, 'ada')
+    const res = await createSpace(ctx.app, { ...ctx.env, MOVED_SPACES_ORIGIN: ELSEWHERE } as AppEnv['Bindings'], 'alice')
+    expect(res.status).toBe(503)
+    expect(await ctx.db.select().from(spacesTable).where(eq(spacesTable.slug, 'alice'))).toHaveLength(0)
   })
 
   test('a handle with every numbered name taken still gets a personal space', async () => {

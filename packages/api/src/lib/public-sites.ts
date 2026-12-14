@@ -13,6 +13,7 @@ import type { Bindings } from '../types'
 // Unset, nothing changes: `public` is never stored, and no request is answered without a sign-in.
 
 type PublicEnv = Pick<Bindings, 'PUBLIC_SITES_DOMAIN'>
+type PublishEnv = PublicEnv & Partial<Pick<Bindings, 'ALLOWED_HD'>>
 
 /** The id a content token is bound to when it was minted for a signed-out visitor. Not a user id
  *  (those are UUIDs), so it can never resolve to an account anywhere a token's holder is looked up. */
@@ -35,10 +36,19 @@ export function publicSitesEnabled(env: PublicEnv): boolean {
   return publicSitesDomain(env) !== null
 }
 
-/** Whether this account may make a site public. Sign-in only ever stores a verified email, so
- *  where one domain is named the address's domain is the test. */
-export function canPublishPublicly(env: PublicEnv, user: { email: string } | null | undefined): boolean {
+/** Whether this account may make a site public. Where one domain is named the address's domain is
+ *  the test. On a single-domain deploy sign-in already required the Workspace `hd`, so the address
+ *  is enough. On an open-signup deploy it is not: a verified address there can be a consumer
+ *  account that once verified a company mailbox, so the session must also carry the mark that
+ *  sign-in proved the mailbox (`SessionUser.mailboxProven`). A credential without it (an API key,
+ *  an older session) cannot publish to a named domain there until the next sign-in. */
+export function canPublishPublicly(
+  env: PublishEnv,
+  user: { email: string; mailboxProven?: true } | null | undefined,
+): boolean {
   const domain = publicSitesDomain(env)
   if (domain === null || !user) return false
-  return domain === ANY_ACCOUNT || user.email.toLowerCase().endsWith(`@${domain}`)
+  if (domain === ANY_ACCOUNT) return true
+  if (!user.email.toLowerCase().endsWith(`@${domain}`)) return false
+  return envText(env.ALLOWED_HD) !== '*' || user.mailboxProven === true
 }

@@ -14,6 +14,12 @@ import type { Bindings } from '../types'
 //   wrangler kv key put --binding GLANCE_SESSIONS moved_spaces '["alice","platform"]'
 //
 // Unset (the default) the whole feature is inert: no KV read, no redirect, nothing reserved.
+//
+// With the origin SET, the list is required: a missing or malformed value is an error, not an empty
+// list. An empty list would mean "every name is free", and the one moment the list matters most (an
+// address just handed over, old links still out there) is exactly when it might not be written yet.
+// So a deploy writes the key before it sets the origin (`[]` if nothing moved), and until it reads
+// cleanly no space can be created: `movedSpaces` throws, and the callers that allocate a slug refuse.
 
 type MovedEnv = Pick<Bindings, 'MOVED_SPACES_ORIGIN' | 'APP_URL' | 'GLANCE_SESSIONS'>
 
@@ -45,28 +51,40 @@ export function movedSpacesOrigin(env: Pick<Bindings, 'MOVED_SPACES_ORIGIN' | 'A
   return origin
 }
 
-/** The moved space slugs. Empty when the feature is off or the list was never written. */
-export async function movedSpaces(env: MovedEnv): Promise<ReadonlySet<string>> {
+/** Thrown when the origin is set but the list cannot be trusted: absent, or not a JSON array. */
+export class MovedSpacesUnavailable extends Error {
+  constructor(why: string) {
+    super(`moved spaces list unavailable: ${why}`)
+  }
+}
+
+/** The moved space slugs. Empty when the feature is off. Throws (a KV failure, or
+ *  MovedSpacesUnavailable) when it is on and the list cannot be read: callers that hand out a slug
+ *  must refuse rather than treat that as "nothing is reserved". Only a good read is remembered.
+ *
+ *  `fresh` skips this isolate's copy. The redirect path runs on every page request and may use a
+ *  list a minute old; handing out a slug is rare and must not, so those callers ask KV each time. */
+export async function movedSpaces(env: MovedEnv, { fresh = false } = {}): Promise<ReadonlySet<string>> {
   if (!movedSpacesOrigin(env)) return NONE
   const kv = env.GLANCE_SESSIONS
   const cached = memo.get(kv)
-  if (cached && Date.now() - cached.at < MEMO_MS) return cached.slugs
+  if (!fresh && cached && Date.now() - cached.at < MEMO_MS) return cached.slugs
   const slugs = parseSlugs(await kv.get(MOVED_SPACES_KEY))
   memo.set(kv, { at: Date.now(), slugs })
   return slugs
 }
 
-/** The stored list as a set. A missing or malformed value reads as empty rather than failing a
- *  sign-in or a page load over an operator's typo. */
+/** The stored list as a set. Anything but a JSON array is refused (see the note at the top). */
 function parseSlugs(raw: string | null): ReadonlySet<string> {
-  if (!raw) return NONE
+  if (raw === null) throw new MovedSpacesUnavailable('the list was never written')
+  let stored: unknown
   try {
-    const stored: unknown = JSON.parse(raw)
-    if (!Array.isArray(stored)) return NONE
-    return new Set(stored.filter((s): s is string => typeof s === 'string' && s !== ''))
+    stored = JSON.parse(raw)
   } catch {
-    return NONE
+    throw new MovedSpacesUnavailable('the list is not valid JSON')
   }
+  if (!Array.isArray(stored)) throw new MovedSpacesUnavailable('the list is not a JSON array')
+  return new Set(stored.filter((s): s is string => typeof s === 'string' && s !== ''))
 }
 
 /** Where a request for `url` should go when its first path segment is a moved space: the same

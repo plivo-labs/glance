@@ -36,7 +36,11 @@ type WriteEnv = SignupEnv & Pick<Bindings, 'PUBLIC_SITES_DOMAIN'>
  *  an account the deploy lets publish publicly (lib/public-sites.ts); for anyone else, and on a
  *  deploy without the tier, it is the legacy value and maps to `team`. On an open-signup deploy
  *  the broadest signed-in tier is the site's own space, so `team` narrows to `members`. */
-export function writableVisibility(env: WriteEnv, v: unknown, writer?: { email: string } | null): unknown {
+export function writableVisibility(
+  env: WriteEnv,
+  v: unknown,
+  writer?: { email: string; mailboxProven?: true } | null,
+): unknown {
   if (v === 'public' && canPublishPublicly(env, writer)) return 'public'
   const vis = normalizeVisibility(v)
   return vis === 'team' && isOpenSignup(env) ? 'members' : vis

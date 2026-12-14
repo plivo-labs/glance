@@ -1,3 +1,4 @@
+import { envText } from './env'
 import type { Context } from 'hono'
 import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie'
 import { eq } from 'drizzle-orm'
@@ -155,7 +156,9 @@ export async function readCredential(c: Context<AppEnv>): Promise<Credential | n
     if (!row) return null
     const { cliRevokedAt, ...user } = row
     if (cliRevokedAt !== null && claims.auth_time <= cliRevokedAt) return null
-    return { kind: 'cli', user: await syncOidcAccess(db, c.env, user, oidcGroups(claims, c.env)) }
+    // The provider vouched for this token just now, which is the proof mailboxMark asks for.
+    const synced = await syncOidcAccess(db, c.env, user, oidcGroups(claims, c.env))
+    return { kind: 'cli', user: envText(c.env.ALLOWED_HD) === '*' ? { ...synced, mailboxProven: true } : synced }
   }
 
   // With the provider's flow on, the CLI tokens Glance minted before skip the provider, so they

@@ -20,6 +20,7 @@ const ERRORS: Record<string, string> = {
   exchange: "Couldn't finish the handshake with your sign-in provider. Try again.",
   link: 'Wrong door — this email is already linked to another sign-in method. Ask an administrator.',
   sso: 'Your access is managed by your identity provider — use the provider button to sign in.',
+  closed: "New accounts can't be created here right now. Please try again later.",
 }
 
 // Maps bootstrap route status codes to a human message for the first-run setup form.

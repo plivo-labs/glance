@@ -18,6 +18,7 @@ import { THEME_CSS, THEMES_VERSION } from './themes/css'
 import { THEME_FONTS } from './themes/fonts'
 import { verifyToken } from './lib/token'
 import { ANONYMOUS_VIEWER, publicSitesEnabled } from './lib/public-sites'
+import { servesSite } from './lib/content-origin'
 import type { Bindings } from './types'
 
 // Re-exported so cache-key consumers (tests) keep a single import site next to the route.
@@ -41,8 +42,11 @@ app.onError(onError)
 // 'first-unconstrained': every read may hit the nearest replica. Replica lag on this origin is
 // an accepted posture — a just-uploaded site can already miss transiently (404s are no-store,
 // see notFound), and share revocation propagating within seconds matches KV session semantics.
-function getDb(c: Ctx): DrizzleD1Database {
-  return c.get('db') ?? sessionDb(c.env.GLANCE_DB, 'first-unconstrained')
+// The exception is a signed-out visitor ('first-primary'): nothing but the row's current tier
+// stands between them and the page, so "made private a moment ago" must not be answered from a
+// replica that has not heard yet.
+function getDb(c: Ctx, anchor: 'first-unconstrained' | 'first-primary' = 'first-unconstrained'): DrizzleD1Database {
+  return c.get('db') ?? sessionDb(c.env.GLANCE_DB, anchor)
 }
 
 // The edge cache for full-200 object reads. In the Workers runtime this is the global
@@ -161,7 +165,7 @@ app.get('/:space/:site/*', (c) => serve(c, c.req.param('space'), c.req.param('si
 // it: untokened (always refused), or — with `anonymous` — a signed-out visitor's token, which
 // reaches a `public` site and gets the page only (no annotate client, no glance.db, no raw source).
 async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, userId: string | null, anonymous = false): Promise<Response> {
-  const db = getDb(c)
+  const db = getDb(c, anonymous ? 'first-primary' : 'first-unconstrained')
   const reqPath = normalizePath(rest)
   const cols = { path: files.path, storageKey: files.storageKey, mimeType: files.mimeType, size: files.size, etag: files.etag }
   // ONE D1 round trip: the slug-keyed access facts (site / user / membership / shares) plus the
@@ -193,6 +197,10 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
 
   const siteRow = facts.site
   if (!siteRow) return notFound(c)
+  // Per-site origins (lib/content-origin.ts): a site answers on its own host only. Asked for on
+  // another site's host it does not exist, so one site's origin can never be made to hold
+  // another site's page, whatever token the address carries.
+  if (!servesSite(c.env, c.req.url, siteRow.id)) return notFound(c)
 
   if (userId === null && !anonymous) {
     // Untokened request: never allowed, public tier or not — a visitor's token comes from the API.

@@ -87,6 +87,8 @@ export interface Bindings {
   // serves mutations: the change_log is written either way, only the live push is skipped.
   SITE_ROOM?: DurableObjectNamespace
   APP_URL: string
+  // One origin for every site, or "https://*.base" for an origin per site (lib/content-origin.ts;
+  // the content worker then needs this var too).
   CONTENT_URL: string
   ALLOWED_HD: string
   SUPERADMIN_EMAIL: string
@@ -119,6 +121,9 @@ export interface SessionUser {
   email: string
   name: string | null
   role: 'member' | 'superadmin'
+  // Set at sign-in on an open-signup deploy when the provider showed the holder controls the
+  // mailbox today (routes/auth.ts mailboxMark). Absent everywhere else.
+  mailboxProven?: true
 }
 
 // HOW the caller authenticated, resolved by readCredential (see lib/session.ts) and attached to

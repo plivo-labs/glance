@@ -5,7 +5,8 @@ import { filterVisibility, isVisibility, writableVisibility } from './visibility
 
 const OFF = { ALLOWED_HD: '*' }
 const ON = { ALLOWED_HD: '*', PUBLIC_SITES_DOMAIN: 'example.com' }
-const staff = { email: 'ada@example.com' }
+// OFF/ON are open-signup deploys, where a named domain also needs the mailbox proven at sign-in.
+const staff = { email: 'ada@example.com', mailboxProven: true as const }
 const outsider = { email: 'bob@gmail.com' }
 
 describe('PUBLIC_SITES_DOMAIN', () => {
@@ -23,7 +24,7 @@ describe('PUBLIC_SITES_DOMAIN', () => {
 
   test('only an address in exactly that domain may publish', () => {
     expect(canPublishPublicly(ON, staff)).toBe(true)
-    expect(canPublishPublicly(ON, { email: 'Ada@Example.com' })).toBe(true)
+    expect(canPublishPublicly(ON, { email: 'Ada@Example.com', mailboxProven: true })).toBe(true)
     for (const email of [
       'bob@gmail.com',
       'eve@notexample.com',
@@ -35,6 +36,21 @@ describe('PUBLIC_SITES_DOMAIN', () => {
     }
     expect(canPublishPublicly(ON, null)).toBe(false)
     expect(canPublishPublicly(OFF, staff)).toBe(false)
+  })
+})
+
+describe('a named domain and how the address was proven', () => {
+  const COMPANY = { ALLOWED_HD: 'example.com', PUBLIC_SITES_DOMAIN: 'example.com' }
+
+  test('single-domain deploy: sign-in already required hd, so the address is enough', () => {
+    expect(canPublishPublicly(COMPANY, { email: 'ada@example.com' })).toBe(true)
+  })
+
+  test('open sign-up: the address alone is not enough; the session must carry the proof', () => {
+    expect(canPublishPublicly(ON, { email: 'ada@example.com' })).toBe(false)
+    expect(canPublishPublicly(ON, { email: 'ada@example.com', mailboxProven: true })).toBe(true)
+    expect(canPublishPublicly(ON, { email: 'eve@gmail.com', mailboxProven: true })).toBe(false)
+    expect(writableVisibility(ON, 'public', { email: 'ada@example.com' })).toBe('members')
   })
 })
 

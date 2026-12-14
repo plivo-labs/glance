@@ -60,7 +60,7 @@ async function syncManagedSpaces(db: DrizzleD1Database, env: Bindings, userId: s
   const known = new Set(existing.map((s) => s.oidcGroup))
   const missing = [...names].filter(([group]) => !known.has(group))
   // Read only when a space is about to be created: a sign-in that creates none pays nothing.
-  const reserved = missing.length > 0 ? await movedSpaces(env) : undefined
+  const reserved = missing.length > 0 ? await movedSpaces(env, { fresh: true }) : undefined
   for (const [group, name] of missing) {
     const id = await createManagedSpace(db, group, name, userId, reserved)
     if (id) wanted.add(id)

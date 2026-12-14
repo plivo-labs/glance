@@ -1,3 +1,4 @@
+import { contentCspSource } from './lib/content-origin'
 import { Hono } from 'hono'
 import { secureHeaders } from 'hono/secure-headers'
 import { onError, sessionDb, withDb } from './db/client'
@@ -77,7 +78,7 @@ app.use('*', (c, next) =>
       imgSrc: ["'self'", 'data:'],
       fontSrc: ["'self'"],
       connectSrc: ["'self'"],
-      frameSrc: ["'self'", c.env.CONTENT_URL],
+      frameSrc: ["'self'", contentCspSource(c.env)],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
       formAction: ["'self'"],

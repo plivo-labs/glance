@@ -40,7 +40,14 @@ spaces.post('/', requireAuth, requireControlGrant, async (c) => {
   if (!slug || !name) return c.json({ error: 'slug and name are required' }, 400)
   if (!isValidSlug(slug)) return c.json({ error: 'invalid slug' }, 400)
   // A slug that belongs to a space which moved away (lib/moved-spaces.ts) is taken for good.
-  if ((await movedSpaces(c.env)).has(slug)) return c.json({ error: 'slug already taken' }, 409)
+  // If that list cannot be read, no name can be shown to be free: refuse instead of guessing.
+  let moved: ReadonlySet<string>
+  try {
+    moved = await movedSpaces(c.env, { fresh: true })
+  } catch {
+    return c.json({ error: 'spaces cannot be created right now' }, 503)
+  }
+  if (moved.has(slug)) return c.json({ error: 'slug already taken' }, 409)
 
   const existing = await db.select({ id: spacesTable.id }).from(spacesTable).where(eq(spacesTable.slug, slug)).limit(1)
   if (existing.length > 0) return c.json({ error: 'slug already taken' }, 409)

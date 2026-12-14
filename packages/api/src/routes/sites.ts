@@ -41,6 +41,7 @@ import { isValidSlug } from '../lib/slug'
 import { copyObjects, deleteKeys, deleteSiteObjects } from '../lib/storage'
 import { signToken } from '../lib/token'
 import { isOpenSignup } from '../lib/oauth'
+import { contentOrigin } from '../lib/content-origin'
 import { ANONYMOUS_VIEWER, publicSitesEnabled } from '../lib/public-sites'
 import { defaultVisibility, isVisibility, writableVisibility } from '../lib/visibility'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
@@ -436,7 +437,7 @@ sites.get('/:spaceSlug/:siteSlug', async (c) => {
       starred: false,
       anonymous: true,
       // Bound to no account: the content worker serves it only while the site is still public.
-      contentUrl: `${c.env.CONTENT_URL}/_t/${await signToken(
+      contentUrl: `${contentOrigin(c.env, site.id)}/_t/${await signToken(
         c.env.CONTENT_TOKEN_SECRET,
         ANONYMOUS_VIEWER,
         `${spaceSlug}/${siteSlug}`,
@@ -455,7 +456,7 @@ sites.get('/:spaceSlug/:siteSlug', async (c) => {
   // non-null. The token is bound to `user.id` + scope; the content worker re-runs
   // checkAccess at serve time so a revoked share / tightened tier stops serving immediately.
   if (!user) return c.json({ error: 'forbidden' }, 401)
-  const contentUrl = `${c.env.CONTENT_URL}/_t/${await signToken(
+  const contentUrl = `${contentOrigin(c.env, site.id)}/_t/${await signToken(
     c.env.CONTENT_TOKEN_SECRET,
     user.id,
     `${spaceSlug}/${siteSlug}`,

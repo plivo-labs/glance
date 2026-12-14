@@ -1,3 +1,4 @@
+import { allowedContentOrigin } from '../lib/content-origin'
 import { and, desc, eq } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import { type Context, Hono } from 'hono'
@@ -74,7 +75,9 @@ dataApi.use('*', async (c, next) => {
   const secret = c.env.DATA_TOKEN_SECRET
   if (!secret) return c.text('Not found', 404)
   c.set('secret', secret)
-  c.header('Access-Control-Allow-Origin', c.env.CONTENT_URL)
+  // With per-site origins (lib/content-origin.ts) that is the calling page's own origin when it
+  // is one of this deploy's site origins; anything else gets an origin no page is served from.
+  c.header('Access-Control-Allow-Origin', allowedContentOrigin(c.env, c.req.header('Origin')))
   c.header('Vary', 'Origin')
   c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
   c.header('Access-Control-Allow-Headers', 'Authorization, Content-Type')

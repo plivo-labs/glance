@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { events, sites as sitesTable, siteUserShares } from '../db/schema'
+import { siteLabel } from '../lib/content-origin'
 import { ANONYMOUS_VIEWER } from '../lib/public-sites'
 import { verifyToken } from '../lib/token'
 import { mintToken, setup as contentSetup } from '../test/content-fixtures'
@@ -25,6 +26,8 @@ async function setup(vars: Record<string, unknown> = { PUBLIC_SITES_DOMAIN: DOMA
   ctx.app.route('/api/upload', upload)
   const env = { ...ctx.env, ...OPEN, ...vars } as AppEnv['Bindings']
   await mintUser(ctx.db, ctx.kv, 'ada', { email: `ada@${DOMAIN}` }) // may publish
+  // Ada's credential carries the mark an open-signup sign-in leaves when the mailbox was proven.
+  await ctx.kv.put('cli:tok-ada', JSON.stringify({ id: 'ada', email: `ada@${DOMAIN}`, name: null, role: 'member', mailboxProven: true }))
   await mintUser(ctx.db, ctx.kv, 'bob', { email: 'bob@gmail.com' }) // signed up from outside
   for (const id of ['ada', 'bob']) {
     await seedSpace(ctx.db, { id, slug: id, type: 'personal', createdBy: id })
@@ -401,7 +404,7 @@ describe('admin site list', () => {
 })
 
 describe('GET /api/auth/me', () => {
-  async function me(vars: Record<string, unknown>, email: string) {
+  async function me(vars: Record<string, unknown>, email: string, proven = true) {
     const db = makeDb()
     const kv = makeKv()
     const env = { APP_URL, SESSION_SECRET: 's', GLANCE_SESSIONS: kv, ...OPEN, ...vars } as unknown as AppEnv['Bindings']
@@ -412,7 +415,8 @@ describe('GET /api/auth/me', () => {
     })
     app.route('/api/auth', authRoutes)
     await seedUser(db, { id: 'u', email })
-    await kv.put('cli:tok-u', JSON.stringify({ id: 'u', email, name: null, role: 'member' }))
+    const mark = proven ? { mailboxProven: true } : {}
+    await kv.put('cli:tok-u', JSON.stringify({ id: 'u', email, name: null, role: 'member', ...mark }))
     const res = await app.request('/api/auth/me', { headers: { Authorization: 'Bearer tok-u' } }, env)
     return (await res.json()) as Record<string, unknown>
   }
@@ -426,6 +430,19 @@ describe('GET /api/auth/me', () => {
     expect((await me({ PUBLIC_SITES_DOMAIN: DOMAIN }, `ada@${DOMAIN}`)).canPublishPublic).toBe(true)
     expect('canPublishPublic' in (await me({ PUBLIC_SITES_DOMAIN: DOMAIN }, 'bob@gmail.com'))).toBe(false)
     expect('canPublishPublic' in (await me({}, `ada@${DOMAIN}`))).toBe(false)
+    // Open sign-up with a named domain: the right address without the sign-in proof is not enough.
+    expect('canPublishPublic' in (await me({ PUBLIC_SITES_DOMAIN: DOMAIN }, `ada@${DOMAIN}`, false))).toBe(false)
+  })
+
+  test('the proof holds only for the address it was given for', async () => {
+    const s = await setup()
+    const make = (siteSlug: string) =>
+      s.app.request('/api/sites', { method: 'POST', headers: auth('ada'), body: JSON.stringify({ spaceSlug: 'ada', siteSlug, visibility: 'public' }) }, s.env)
+    await make('before')
+    // The session was marked for another address than the account has now.
+    await s.kv.put('cli:tok-ada', JSON.stringify({ id: 'ada', email: `someone-else@${DOMAIN}`, name: null, role: 'member', mailboxProven: true }))
+    await make('after')
+    expect([await visibilityOf(s.db, 'before'), await visibilityOf(s.db, 'after')]).toEqual(['public', 'members'])
   })
 })
 
@@ -445,6 +462,37 @@ describe('content worker', () => {
       s.app.request(`/_t/${await mintToken(ANONYMOUS_VIEWER, 'sp/site')}/sp/site/${path}`, {}, base.env)
     return { ...s, siteId, owner, get, getWithTierOff, envWithTierOff: base.env }
   }
+
+  test('per-site origins: a page is served on its own host and exists on no other', async () => {
+    const s = await page('public')
+    const other = await seedSite(s.db, { spaceId: (await seedSpace(s.db, { createdBy: s.owner, slug: 'sp2' })), ownerId: s.owner, slug: 'other', visibility: 'public' })
+    const env = { ...(s.env as object), CONTENT_URL: 'https://*.pages.example.com' } as typeof s.env
+    const at = async (host: string, userId: string = ANONYMOUS_VIEWER) =>
+      s.app.request(`https://${host}/_t/${await mintToken(userId, 'sp/site')}/sp/site/index.html`, {}, env)
+    expect((await at(`${siteLabel(s.siteId)}.pages.example.com`)).status).toBe(200)
+    // Another site's host, the shared host, and a made-up one: the page is not there, for a
+    // visitor's token and for a signed-in viewer's alike.
+    for (const host of [`${siteLabel(other)}.pages.example.com`, 'static.pages.example.com', 'nope.pages.example.com']) {
+      expect((await at(host)).status).toBe(404)
+      expect((await at(host, s.owner)).status).toBe(404)
+    }
+    // Without the setting the host is not looked at.
+    expect((await s.app.request(`https://whatever.example.net/_t/${await mintToken(ANONYMOUS_VIEWER, 'sp/site')}/sp/site/index.html`, {}, s.env)).status).toBe(200)
+  })
+
+  test('per-site origins: the API hands each site an address on its own host', async () => {
+    const s = await setup()
+    const env = { ...s.env, CONTENT_URL: 'https://*.pages.example.com' } as AppEnv['Bindings']
+    const one = await seedPage(s, 'ada', 'one', 'public')
+    const two = await seedPage(s, 'ada', 'two', 'public')
+    const urlOf = async (slug: string, as?: string) =>
+      new URL(((await (await s.app.request(`/api/sites/ada/${slug}`, { headers: as ? auth(as) : {} }, env)).json()) as { contentUrl: string }).contentUrl)
+    expect((await urlOf('one')).origin).toBe(`https://${siteLabel(one)}.pages.example.com`)
+    expect((await urlOf('two')).origin).toBe(`https://${siteLabel(two)}.pages.example.com`)
+    expect((await urlOf('one', 'ada')).origin).toBe(`https://${siteLabel(one)}.pages.example.com`)
+    // Default deploy: the one shared origin, as before.
+    expect((await (await meta(s, 'ada/one')).json() as { contentUrl: string }).contentUrl.startsWith(`${s.env.CONTENT_URL}/_t/`)).toBe(true)
+  })
 
   test('turning the tier off stops a visitor link that was already handed out', async () => {
     const s = await page('public')

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { countingKv, makeKv } from '../test/harness'
 import type { Bindings } from '../types'
-import { MOVED_SPACES_KEY, movedSpaces, movedSpacesOrigin, movedSpaceTarget } from './moved-spaces'
+import { MOVED_SPACES_KEY, movedSpaces, movedSpacesOrigin, movedSpaceTarget, MovedSpacesUnavailable } from './moved-spaces'
 
 const APP_URL = 'https://glance.example.com'
 const ELSEWHERE = 'https://internal.example.com'
@@ -41,13 +41,31 @@ describe('movedSpaces', () => {
     expect([...(await movedSpaces(env(kv, ELSEWHERE)))].sort()).toEqual(['alice', 'platform'])
   })
 
-  test('a missing or malformed list is empty rather than an error', async () => {
-    expect((await movedSpaces(env(makeKv(), ELSEWHERE))).size).toBe(0)
+  test('with the origin set, a missing or malformed list is refused, never read as "nothing is reserved"', async () => {
+    await expect(movedSpaces(env(makeKv(), ELSEWHERE))).rejects.toBeInstanceOf(MovedSpacesUnavailable)
     for (const bad of ['not json', '{"alice":true}', '"alice"']) {
       const kv = makeKv()
       await kv.put(MOVED_SPACES_KEY, bad)
-      expect((await movedSpaces(env(kv, ELSEWHERE))).size).toBe(0)
+      await expect(movedSpaces(env(kv, ELSEWHERE))).rejects.toBeInstanceOf(MovedSpacesUnavailable)
     }
+  })
+
+  test('a caller handing out a slug reads past the remembered copy', async () => {
+    const kv = makeKv()
+    const e = env(kv, ELSEWHERE)
+    await kv.put(MOVED_SPACES_KEY, '["alice"]')
+    expect((await movedSpaces(e)).has('bob')).toBe(false)
+    await kv.put(MOVED_SPACES_KEY, '["alice","bob"]')
+    expect((await movedSpaces(e)).has('bob')).toBe(false) // the redirect path: up to a minute old
+    expect((await movedSpaces(e, { fresh: true })).has('bob')).toBe(true)
+  })
+
+  test('an empty list is a valid answer, and a refused read is not remembered', async () => {
+    const kv = makeKv()
+    const e = env(kv, ELSEWHERE)
+    await expect(movedSpaces(e)).rejects.toBeInstanceOf(MovedSpacesUnavailable)
+    await kv.put(MOVED_SPACES_KEY, '[]')
+    expect((await movedSpaces(e)).size).toBe(0)
   })
 
   test('the list is read once per isolate, not once per request', async () => {
