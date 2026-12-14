@@ -6,7 +6,7 @@ import { ANNOTATE_CSS, ANNOTATE_JS, ANNOTATE_VERSION } from './annotate/bundle'
 import { GLANCE_DB_JS, GLANCE_DB_VERSION } from './glancedb/bundle'
 import { type NewEvent, files, sites, spaces } from './db/schema'
 import { fireAndForget, recordEvent } from './lib/events'
-import { checkAccess } from './lib/access'
+import { anonymousAccess, checkAccess } from './lib/access'
 import { escapeHtml, markdown } from './lib/markdown'
 import { contentType } from './lib/mime'
 import { type CacheLike, IMMUTABLE, readFullObject } from './lib/object-read'
@@ -17,6 +17,7 @@ import { fetchAccessFacts, isSharedFromFacts, resolveSite } from './lib/site-acc
 import { THEME_CSS, THEMES_VERSION } from './themes/css'
 import { THEME_FONTS } from './themes/fonts'
 import { verifyToken } from './lib/token'
+import { ANONYMOUS_VIEWER } from './lib/public-sites'
 import type { Bindings } from './types'
 
 // Re-exported so cache-key consumers (tests) keep a single import site next to the route.
@@ -139,15 +140,24 @@ app.get('/_t/:token/:space/:site/*', async (c) => {
   const { token, space, site } = c.req.param()
   const userId = await verifyToken(c.env.CONTENT_TOKEN_SECRET, `${space}/${site}`, token)
   if (!userId) return c.text('Invalid or expired link', 403)
-  return serve(c, space, site, restOf(c.req.url, 4), userId)
+  if (userId !== ANONYMOUS_VIEWER) return serve(c, space, site, restOf(c.req.url, 4), userId)
+  // A signed-out visitor's token (minted only for a public site, only where the deploy has that
+  // tier). Served while the site is still public, and kept out of search indexes: the address
+  // carries a token that expires, so an indexed copy would only ever be a dead link.
+  const res = await serve(c, space, site, restOf(c.req.url, 4), null, true)
+  const out = new Response(res.body, res)
+  out.headers.set('x-robots-tag', 'noindex, nofollow')
+  return out
 })
 
-// Untokened path: there is no public tier, so an anonymous request can never be authorized.
+// Untokened path: never authorized. Even a public site is reached through a token the API mints.
 // Kept so the URL shape still resolves (serve → 403) rather than 404ing the route. Path: /<space>/<site>/<rest>
 app.get('/:space/:site/*', (c) => serve(c, c.req.param('space'), c.req.param('site'), restOf(c.req.url, 2), null))
 
-// `userId` is the token-bound viewer for gated requests, or null for public requests.
-async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, userId: string | null): Promise<Response> {
+// `userId` is the token-bound viewer for gated requests. null is a request with no account behind
+// it: untokened (always refused), or — with `anonymous` — a signed-out visitor's token, which
+// reaches a `public` site and gets the page only (no annotate client, no glance.db, no raw source).
+async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, userId: string | null, anonymous = false): Promise<Response> {
   const db = getDb(c)
   const reqPath = normalizePath(rest)
   const cols = { path: files.path, storageKey: files.storageKey, mimeType: files.mimeType, size: files.size, etag: files.etag }
@@ -181,8 +191,8 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   const siteRow = facts.site
   if (!siteRow) return notFound(c)
 
-  if (userId === null) {
-    // Untokened request: no public tier exists, so anonymous access is never allowed.
+  if (userId === null && !anonymous) {
+    // Untokened request: never allowed, public tier or not — a visitor's token comes from the API.
     return c.text('Forbidden', 403)
   }
   // Gated path: the token-bound user was re-read live in the batch; a deleted user fails closed
@@ -190,8 +200,10 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   // checkAccess the data plane uses — both surfaces enforce the SAME rules, role included: a
   // superadmin reads this site only if the tiers admit them. The archive decision lives THERE
   // (410), so it stays one rule rather than a blanket early 410 here.
-  if (!facts.user) return c.text('Forbidden', 403)
-  const access = checkAccess(siteRow, facts.user, facts.isMember, isSharedFromFacts(facts))
+  if (userId !== null && !facts.user) return c.text('Forbidden', 403)
+  const access = facts.user
+    ? checkAccess(siteRow, facts.user, facts.isMember, isSharedFromFacts(facts))
+    : anonymousAccess(siteRow)
   if (!access.ok) {
     if (access.status === 410) return c.text(access.reason === 'expired' ? 'This site has expired' : 'This site has been archived', 410)
     return c.text('Forbidden', access.status)
@@ -229,10 +241,15 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   const themeHref = themeHrefFor(siteRow.theme)
   // Usage analytics: count this as a viewer hit only for actual page loads (HTML + rendered
   // markdown), not every CSS/JS/image sub-resource — otherwise one navigation inflates to many.
-  // userId is guaranteed non-null here (anonymous requests 403'd above), so every view is
-  // attributable to a known team member: exact unique-viewer counts, no IP hashing needed.
+  // Every counted view is attributable to a known account: exact unique-viewer counts, no IP
+  // hashing needed. A signed-out visitor's view of a public site is therefore not counted at all.
   const view = () =>
-    trackView(c, db, { type: 'view', action: path, userId, siteId: siteRow.id, siteLabel: `${spaceSlug}/${siteSlug}` })
+    userId === null
+      ? Promise.resolve()
+      : trackView(c, db, { type: 'view', action: path, userId, siteId: siteRow.id, siteLabel: `${spaceSlug}/${siteSlug}` })
+  // The annotate client and the glance.db SDK talk to the app as the signed-in viewer, and raw
+  // mode is the pull-and-redeploy payload: none of them exists for a visitor.
+  const wantsAnnotate = !anonymous && c.req.query('glance_annotate') === '1'
 
   // Raw source mode (`glance read --pull`): stream the stored bytes verbatim — NO markdown render,
   // NO annotate injection, NOT counted as a view, and NEVER through the cache (a pull must always
@@ -240,7 +257,7 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   // `.md` source (the default path renders it to HTML) so a pull → deploy round-trip is
   // byte-identical. Already token-gated above; served as text/plain + nosniff so a browser can't
   // be tricked into executing pulled bytes.
-  if (c.req.query('raw') === '1') {
+  if (!anonymous && c.req.query('raw') === '1') {
     const object = await c.env.GLANCE_FILES.get(storageKey)
     if (!object) return notFound(c)
     return new Response(object.body, {
@@ -268,8 +285,7 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
     // CSP forbids scripts outright, so the injected pair runs under a PER-RESPONSE nonce: our two
     // tags are admitted by name and nothing else is (raw HTML in the source is escaped anyway).
     // Nonce'd bytes differ per request, hence no-store and no ETag.
-    const annotate = c.req.query('glance_annotate') === '1'
-    const nonce = annotate ? crypto.randomUUID().replace(/-/g, '') : null
+    const nonce = wantsAnnotate ? crypto.randomUUID().replace(/-/g, '') : null
     const doc = nonce
       ? injectAnnotate(renderMarkdownDoc(path, html), { siteId: siteRow.id, filePath: path, appOrigin: c.env.APP_URL }, nonce)
       : renderMarkdownDoc(path, html)
@@ -288,7 +304,7 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   // (anonymous requests 403 above), so the flag always applies to an authed viewer. The RAW
   // bytes come through the cache layer (immutable full read); the INJECTED bytes change per
   // request, so the response DROPS the ETag and is never cached.
-  if (c.req.query('glance_annotate') === '1' && isHtml) {
+  if (wantsAnnotate && isHtml) {
     const read = await readStoredObject(c, storageKey, mime)
     if (!read) return notFound(c)
     await view()

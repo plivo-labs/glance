@@ -106,6 +106,11 @@ export interface Bindings {
   PRIVACY_URL?: string
   TERMS_URL?: string
   ACCEPTABLE_USE_URL?: string
+  // Optional: the email domain whose accounts may make a site `public` (open to anyone with the
+  // link, no sign-in). Unset → there is no public tier. See lib/public-sites.ts.
+  PUBLIC_SITES_DOMAIN?: string
+  // Optional per-address limit on signed-out requests for a public site's metadata.
+  PUBLIC_VIEW_LIMITER?: RateLimit
 }
 
 /** The minimal user identity stored in KV and attached to the request context. */

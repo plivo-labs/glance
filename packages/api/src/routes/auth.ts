@@ -8,6 +8,7 @@ import { bootstrapSuperadminByEmail, createPersonalSpace, superadminStatus, toSe
 import { NEWEST_RELEASE_DATE } from '../whats-new/catalog'
 import { requireAuth } from '../middleware/auth'
 import { isAiEnabled } from '../lib/ai'
+import { canPublishPublicly } from '../lib/public-sites'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
 import { movedSpaces } from '../lib/moved-spaces'
@@ -240,6 +241,8 @@ auth.get('/me', requireAuth, async (c) => {
     hasUsedCli: used.length > 0,
     openSignup: isOpenSignup(c.env),
     aiEnabled: isAiEnabled(c.env),
+    // Only sent where it is true, so a deploy without a public tier answers exactly as before.
+    ...(canPublishPublicly(c.env, user) ? { canPublishPublic: true } : {}),
   })
 })
 

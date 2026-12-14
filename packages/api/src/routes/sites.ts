@@ -25,7 +25,7 @@ import {
   spaces,
   users,
 } from '../db/schema'
-import { canReplace, checkAccess } from '../lib/access'
+import { anonymousAccess, canReplace, checkAccess } from '../lib/access'
 import { isTheme } from '../themes/registry'
 import { batchAll, chunk, D1_MAX_IN, FEED_ID_CHUNK } from '../lib/d1'
 import { fireAndForget } from '../lib/events'
@@ -41,6 +41,7 @@ import { isValidSlug } from '../lib/slug'
 import { copyObjects, deleteKeys, deleteSiteObjects } from '../lib/storage'
 import { signToken } from '../lib/token'
 import { isOpenSignup } from '../lib/oauth'
+import { ANONYMOUS_VIEWER, publicSitesEnabled } from '../lib/public-sites'
 import { defaultVisibility, isVisibility, writableVisibility } from '../lib/visibility'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
 import type { AppEnv, SessionUser } from '../types'
@@ -174,7 +175,7 @@ sites.post('/', requireAuth, requireControlGrant, async (c) => {
     return c.json({ error: 'spaceSlug and siteSlug are required' }, 400)
   }
   if (!isValidSlug(siteSlug)) return c.json({ error: 'invalid siteSlug' }, 400)
-  const vis = writableVisibility(c.env, visibility)
+  const vis = writableVisibility(c.env, visibility, user)
   if (visibility !== undefined && !isVisibility(vis)) {
     return c.json({ error: 'invalid visibility' }, 400)
   }
@@ -388,13 +389,48 @@ sites.get('/:spaceSlug/:siteSlug', async (c) => {
   // leaks — the site row rides the same batch.
   if (!site) return c.json({ error: 'not found' }, 404)
 
+  // Signed-out visitor on a deploy with a public tier: a `public` site answers with the page and
+  // nothing else. Anything this branch does not return falls through to the signed-in rules
+  // below, which 401 a null user exactly as before.
+  if (!user && publicSitesEnabled(c.env) && anonymousAccess(site).ok) {
+    if (c.env.PUBLIC_VIEW_LIMITER) {
+      const key = c.req.header('cf-connecting-ip') ?? 'unknown'
+      const { success } = await c.env.PUBLIC_VIEW_LIMITER.limit({ key })
+      if (!success) return c.json({ error: 'rate limited' }, 429)
+    }
+    // The manifest was left out of the batch above (a signed-out probe must stay one cheap
+    // read); only a site that turned out to be public pays for it, to resolve its entry file.
+    const paths = await filesStmt
+    return c.json({
+      id: site.id,
+      spaceSlug,
+      siteSlug,
+      title: site.title,
+      visibility: site.visibility,
+      status: site.status,
+      theme: site.theme,
+      isOwner: false,
+      canReplace: false,
+      starred: false,
+      anonymous: true,
+      // Bound to no account: the content worker serves it only while the site is still public.
+      contentUrl: `${c.env.CONTENT_URL}/_t/${await signToken(
+        c.env.CONTENT_TOKEN_SECRET,
+        ANONYMOUS_VIEWER,
+        `${spaceSlug}/${siteSlug}`,
+        CONTENT_TOKEN_TTL,
+      )}/${spaceSlug}/${siteSlug}/`,
+      indexPath: resolveIndexPath(paths.map((f) => f.path)),
+    })
+  }
+
   const [siteFiles = [], starRows = []] = extras
   const role = facts.directRole
   const access = checkAccess(site, user, facts.isMember, isSharedFromFacts(facts))
   if (!access.ok) return c.json({ error: 'forbidden' }, access.status)
 
-  // Every tier requires an authenticated viewer (checkAccess 401s otherwise), so `user` is
-  // non-null here. The token is bound to `user.id` + scope; the content worker re-runs
+  // Every tier requires an authenticated viewer here (checkAccess 401s otherwise), so `user` is
+  // non-null. The token is bound to `user.id` + scope; the content worker re-runs
   // checkAccess at serve time so a revoked share / tightened tier stops serving immediately.
   if (!user) return c.json({ error: 'forbidden' }, 401)
   const contentUrl = `${c.env.CONTENT_URL}/_t/${await signToken(
@@ -701,7 +737,7 @@ sites.patch('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     status?: SQL
   } = {}
   if (visibility !== undefined) {
-    const vis = writableVisibility(c.env, visibility)
+    const vis = writableVisibility(c.env, visibility, user)
     if (!isVisibility(vis)) return c.json({ error: 'invalid visibility' }, 400)
     patch.visibility = vis
   }
@@ -821,7 +857,7 @@ sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async
   // Same normalize-then-validate as PATCH, so legacy wire tiers are mapped rather than rejected.
   let wantVisibility: Visibility | undefined
   if (body?.visibility !== undefined) {
-    const vis = writableVisibility(c.env, body.visibility)
+    const vis = writableVisibility(c.env, body.visibility, user)
     if (!isVisibility(vis)) return c.json({ error: 'invalid visibility' }, 400)
     wantVisibility = vis
   }
@@ -890,7 +926,8 @@ sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async
         description: site.description,
         // The forker picks the tier (the fork dialog defaults its picker to the source's). Omit it
         // and the source's tier is inherited: a fork of a private site is never silently widened.
-        visibility: wantVisibility ?? site.visibility,
+        // A copy of a public page is not itself published: the forker makes that call for their own copy.
+        visibility: wantVisibility ?? (site.visibility === 'public' ? defaultVisibility(c.env) : site.visibility),
         ownerId: user.id,
         forkedFrom: site.id,
       }),

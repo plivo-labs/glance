@@ -29,6 +29,8 @@ import type { Me } from '@/lib/types'
 import { deepLinkReady, railFromSearch, type RevealRequest } from '@/lib/viewerCommands'
 import { loadViewer, PREFETCH_FAILED, type PrefetchResult, type ViewerLoaderData } from '@/lib/viewerLoader'
 import { AudioView } from '@/components/AudioView'
+import { PublicViewer } from '@/components/PublicViewer'
+import { notePublicSites } from '@/lib/publicSites'
 import { Spinner } from '@/components/states'
 import { CommandPalette } from '@/components/CommandPalette'
 import { useDownloadShortcut } from '@/hooks/useDownloadShortcut'
@@ -55,6 +57,12 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
 // case already reacts via the `src` memo below.
 export function Component() {
   const params = useParams()
+  const data = useLoaderData() as ViewerLoaderData
+  // A signed-out visitor of a public page gets the page and a sign-in link, nothing else.
+  if (data.site.anonymous) {
+    const key = `${params.space}/${params.site}`
+    return <PublicViewer key={key} site={data.site} sitePath={params['*'] ?? ''} entryPath={data.entryPath} />
+  }
   return <Viewer key={`${params.space}/${params.site}`} />
 }
 
@@ -497,6 +505,7 @@ function Viewer() {
         setMe(m)
         noteOpenSignup(m)
         noteAiFeatures(m)
+        notePublicSites(m)
         // Site-level visit (filePath '') — recorded once Me is known, independent of any in-iframe
         // navigation (which may never report a file, e.g. a single-page site with no postMessage).
         recordVisit(m.id, { spaceSlug: site.spaceSlug, siteSlug: site.siteSlug, title: site.title, filePath: '' })

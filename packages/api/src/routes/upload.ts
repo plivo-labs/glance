@@ -59,7 +59,7 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
   // only touches sites.visibility when it was explicitly provided (else replace keeps the existing
   // tier), so the two cases must stay distinguishable — `|| 'team'` alone can't tell them apart.
   const hasVisibility = typeof rawVisibility === 'string' && rawVisibility !== ''
-  const visibility = writableVisibility(c.env, rawVisibility || defaultVisibility(c.env))
+  const visibility = writableVisibility(c.env, rawVisibility || defaultVisibility(c.env), user)
   // Optional design theme, mirroring visibility's create/replace split: CREATE applies it (absent →
   // default); REPLACE only touches sites.theme when the field was explicitly sent, so an agent's
   // plain redeploy never strips a theme picked in the UI. 'default'/'none'/'' explicitly CLEARS it

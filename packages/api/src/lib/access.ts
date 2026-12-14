@@ -15,13 +15,16 @@ const ALLOW: AccessResult = { ok: true }
  *   private → owner only
  *   members → space member (or owner)
  *   team    → any authenticated user in the allowed domain
+ *   public  → any authenticated user here; a signed-out visitor goes through `anonymousAccess`
  *   shared  → any user/group explicitly granted access (additive, any tier)
  *   archived→ 410 for everyone (an admin's call)
  *   expired → 410 for everyone (the owner's `expiresAt` came due; checked here against the clock too,
  *             so the hourly cron's lag never serves a page late — callers that don't select
  *             `expiresAt` fall back to the cron flip)
  *
- * There is no public/anonymous tier: every tier requires an authenticated user.
+ * Every tier requires an authenticated user HERE. The one anonymous read (a `public` site, on a
+ * deploy that turned the tier on) is `anonymousAccess` below, called from exactly two places: the
+ * viewer metadata route and the content worker. Every other surface keeps 401ing a null user.
  *
  * ROLE IS DELIBERATELY NOT CONSULTED. A superadmin reads a site only by the same tiers as
  * anyone else: their custodial powers (see every site's metadata, archive/restore, delete) are
@@ -45,6 +48,7 @@ export function checkAccess(
 
   switch (site.visibility) {
     case 'team':
+    case 'public':
       return user ? ALLOW : { ok: false, status: 401 }
     case 'members':
       if (!user) return { ok: false, status: 401 }
@@ -55,6 +59,20 @@ export function checkAccess(
     default:
       return { ok: false, status: 403 }
   }
+}
+
+/**
+ * The access rule for a signed-out visitor: an active, unexpired `public` site and nothing else.
+ * The caller decides whether the deploy has a public tier at all (lib/public-sites.ts) — this is
+ * only the per-site half, kept next to `checkAccess` so the lapsed/archived rules stay one rule.
+ */
+export function anonymousAccess(
+  site: Pick<Site, 'visibility' | 'status'> & { expiresAt?: string | null },
+  now: Date = new Date(),
+): AccessResult {
+  if (isLapsed(site, now)) return { ok: false, status: 410, reason: 'expired' }
+  if (site.status !== 'active') return { ok: false, status: 410 }
+  return site.visibility === 'public' ? ALLOW : { ok: false, status: 401 }
 }
 
 /**

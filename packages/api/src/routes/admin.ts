@@ -7,7 +7,7 @@ import { isPastExpiry } from '../lib/expiry'
 import { revokeUserCliTokens } from '../lib/session'
 import { cachedStats } from '../lib/stats'
 import { deleteSiteObjects } from '../lib/storage'
-import { isVisibility, normalizeVisibility } from '../lib/visibility'
+import { filterVisibility, isVisibility } from '../lib/visibility'
 import { requireAuth, requireSuperAdmin } from '../middleware/auth'
 import type { AppEnv } from '../types'
 
@@ -31,7 +31,7 @@ admin.get('/sites', async (c) => {
 
   const filters = []
   if (statusParam === 'active' || statusParam === 'archived' || statusParam === 'expired') filters.push(eq(sites.status, statusParam))
-  const vis = normalizeVisibility(visibilityParam)
+  const vis = filterVisibility(c.env, visibilityParam)
   if (isVisibility(vis)) filters.push(eq(sites.visibility, vis))
   const where = filters.length > 0 ? and(...filters) : undefined
 
