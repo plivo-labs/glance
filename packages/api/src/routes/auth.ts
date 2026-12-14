@@ -8,11 +8,19 @@ import { bootstrapSuperadminByEmail, createPersonalSpace, superadminStatus, toSe
 import { NEWEST_RELEASE_DATE } from '../whats-new/catalog'
 import { requireAuth } from '../middleware/auth'
 import { isAiEnabled } from '../lib/ai'
-import { canPublishPublicly } from '../lib/public-sites'
+import { canPublishPublicly, publicSitesEnabled } from '../lib/public-sites'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
 import { movedSpaces } from '../lib/moved-spaces'
-import { acceptedGoogleEmail, createGoogle, isGoogleEnabled, isOpenSignup, OAUTH_SCOPES } from '../lib/oauth'
+import {
+  acceptedGoogleEmail,
+  createGoogle,
+  googleProvesMailbox,
+  isGoogleEnabled,
+  isOpenSignup,
+  OAUTH_SCOPES,
+} from '../lib/oauth'
+import { envText } from '../lib/env'
 import {
   acceptedOidcEmail,
   createOidc,
@@ -242,6 +250,7 @@ auth.get('/me', requireAuth, async (c) => {
     openSignup: isOpenSignup(c.env),
     aiEnabled: isAiEnabled(c.env),
     // Only sent where it is true, so a deploy without a public tier answers exactly as before.
+    ...(publicSitesEnabled(c.env) ? { publicSites: true } : {}),
     ...(canPublishPublicly(c.env, user) ? { canPublishPublic: true } : {}),
   })
 })
@@ -256,7 +265,9 @@ auth.post('/dev-login', async (c) => {
     user = await findOrCreateUser(
       c.get('db'),
       c.env,
-      { sub: `dev-${email}`, email, email_verified: true, name: 'Dev User', hd: c.env.ALLOWED_HD },
+      // `hd` as a Workspace account of the address's own domain would carry it (the superadmin match
+      // on an open-signup deploy asks for that).
+      { sub: `dev-${email}`, email, email_verified: true, name: 'Dev User', hd: email.slice(email.lastIndexOf('@') + 1) },
       email,
     )
   } catch (err) {
@@ -453,7 +464,7 @@ async function findOrCreateIdentity(
   db: AppEnv['Variables']['db'],
   env: Bindings,
   provider: OauthProvider,
-  claims: { sub: string; name?: string; picture?: string },
+  claims: { sub: string; name?: string; picture?: string; hd?: string },
   email: string,
 ): Promise<SessionUser> {
   const subject = provider === 'oidc' ? oidcSubjectKey(env.OIDC_ISSUER as string, claims.sub) : claims.sub
@@ -464,6 +475,15 @@ async function findOrCreateIdentity(
   if (!existing) {
     existing = (await db.select().from(users).where(eq(users.email, email)).limit(1))[0]
     if (existing) assertAdoptable(provider, env, existing)
+    // This identity is new to the deploy, so the email is all that ties it to anything. Two things
+    // an email match would hand over are privileged: the superadmin address, and an account that
+    // already exists as a superadmin or under the OIDC provider. On an open-signup deploy Google is
+    // not asked for `hd`, so those need the mailbox proven (see googleProvesMailbox).
+    const privileged =
+      email === envText(env.SUPERADMIN_EMAIL).toLowerCase() ||
+      existing?.role === 'superadmin' ||
+      (existing !== undefined && existing.oidcSub !== null)
+    if (provider === 'google' && privileged && !googleProvesMailbox(env, claims, email)) throw new SignInRefused('link')
   }
   // Group membership and the admin role are written only by an OIDC sign-in, so while that sync is
   // on, a Google session would outlive access the provider already revoked. Make the provider's
@@ -488,6 +508,9 @@ async function findOrCreateIdentity(
     return toSessionUser({ ...existing, name })
   }
 
+  // Read BEFORE the insert: if this fails, no row exists yet and the next sign-in starts over. Read
+  // after it, a failure would leave an account the `existing` branch above accepts with no space.
+  const reserved = await movedSpaces(env)
   const id = crypto.randomUUID()
   const role = email === env.SUPERADMIN_EMAIL.toLowerCase() ? 'superadmin' : 'member'
   // New signups start caught up on release notes (watermark = newest), so they don't land on an
@@ -501,7 +524,7 @@ async function findOrCreateIdentity(
     role,
     lastSeenReleaseAt: NEWEST_RELEASE_DATE,
   })
-  await createPersonalSpace(db, id, email, await movedSpaces(env))
+  await createPersonalSpace(db, id, email, reserved)
   return { id, email, name: claims.name ?? null, role }
 }
 

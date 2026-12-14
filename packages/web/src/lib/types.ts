@@ -19,6 +19,8 @@ export interface Me {
   // True when this account may make a page `public` (open to anyone with the link, no sign-in).
   // Absent on a deploy without a public tier, and for accounts outside the publishing domain.
   canPublishPublic?: boolean
+  // True on a deploy that has a `public` tier at all, whoever may publish to it.
+  publicSites?: boolean
 }
 
 // GET /api/config — public first-run config driving which login options the page offers.
@@ -113,7 +115,8 @@ export interface ViewerSite {
   contentUrl: string
   // The file the root URL serves (single-file site → that file; else 'index.html'; else '').
   // Lets the viewer pick the audio player at a site's root, not only at its explicit file path.
-  indexPath: string  // True when the server answered a signed-out visitor (a `public` page): the page only, and no
+  indexPath: string
+  // True when the server answered a signed-out visitor (a `public` page): the page only, and no
   // request that needs an account will be answered.
   anonymous?: boolean
 }

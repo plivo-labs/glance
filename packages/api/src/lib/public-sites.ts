@@ -1,3 +1,4 @@
+import { envText } from './env'
 import type { Bindings } from '../types'
 
 // Public sites: pages anyone can open with the link, without signing in.
@@ -26,7 +27,7 @@ export const ANY_ACCOUNT = '*'
  *  tier is off. Any other value that is not a plain domain name reads as off rather than as a
  *  pattern that might match too much. */
 export function publicSitesDomain(env: PublicEnv): string | null {
-  const raw = env.PUBLIC_SITES_DOMAIN?.trim().toLowerCase().replace(/^@/, '')
+  const raw = envText(env.PUBLIC_SITES_DOMAIN).toLowerCase().replace(/^@/, '')
   return raw && (raw === ANY_ACCOUNT || DOMAIN.test(raw)) ? raw : null
 }
 

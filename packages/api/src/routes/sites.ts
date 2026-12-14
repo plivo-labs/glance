@@ -52,6 +52,25 @@ import type { AppEnv, SessionUser } from '../types'
 // relative sub-resources, so it must outlast a real viewing session — 5min broke long views
 // and lazily-loaded assets. Re-minted on every viewer load.
 const CONTENT_TOKEN_TTL = 60 * 60 // 1h
+
+/** The tier a fork inherits from its source: the source's own, put through the same narrowing as a
+ *  tier a request names, so a `team` row left over from before a deploy opened sign-up is not copied. */
+const inheritedVisibility = (env: AppEnv['Bindings'], source: Visibility): Visibility => {
+  const vis = writableVisibility(env, source)
+  return isVisibility(vis) ? vis : defaultVisibility(env)
+}
+
+/** The rows the "everyone here" surfaces (team feed, search) list by tier alone. Inside one company
+ *  a `public` page is still a page every colleague can open, so it stays listed next to `team`.
+ *  On an open-signup deploy it is a page for people who were given the link: never listed. */
+// Without a public tier this is exactly the old `visibility = 'team'`, which the feed's
+// (status, visibility, updatedAt) index returns already ordered.
+// With open sign-up nothing is listed by tier alone, `team` rows from before the deploy opened
+// included: they still open by link (DEPLOY.md), but no stranger is handed a list of them.
+const orgWide = (env: Pick<AppEnv['Bindings'], 'ALLOWED_HD' | 'PUBLIC_SITES_DOMAIN'>): SQL => {
+  if (isOpenSignup(env)) return sql`0 = 1`
+  return publicSitesEnabled(env) ? inArray(sitesTable.visibility, ['team', 'public']) : eq(sitesTable.visibility, 'team')
+}
 const ACCESS_REQUEST_DEDUPE_MS = 24 * 60 * 60 * 1000
 
 export const sites = new Hono<AppEnv>()
@@ -98,6 +117,9 @@ export async function searchSites(
   user: SessionUser,
   q: string,
   limit = 20,
+  // Decides whether `public` pages are found by tier (see `orgWide`); a caller that passes none
+  // gets the behaviour of a deploy without that tier.
+  env: Pick<AppEnv['Bindings'], 'ALLOWED_HD' | 'PUBLIC_SITES_DOMAIN'> = { ALLOWED_HD: '' },
 ): Promise<SearchRow[]> {
   const term = `%${escapeLike(q.trim().toLowerCase())}%`
   const qMatch = sql`(lower(${sitesTable.title}) like ${term} escape '\\' or lower(${sitesTable.slug}) like ${term} escape '\\' or lower(${spaces.slug}) like ${term} escape '\\' or lower(${spaces.name}) like ${term} escape '\\')`
@@ -117,7 +139,7 @@ export async function searchSites(
   // the admin panel (metadata only), never this openable-sites search.
   const active = eq(sitesTable.status, 'active')
   const reaches = [
-    or(eq(sitesTable.ownerId, user.id), eq(sitesTable.visibility, 'team')),
+    or(eq(sitesTable.ownerId, user.id), orgWide(env)),
     ...chunk([...memberSpaces], D1_MAX_IN).map((ids) => inArray(sitesTable.spaceId, ids)),
     ...chunk([...shared], D1_MAX_IN).map((ids) => inArray(sitesTable.id, ids)),
   ]
@@ -293,7 +315,7 @@ sites.get('/team', requireAuth, async (c) => {
     .from(sitesTable)
     .innerJoin(spaces, eq(sitesTable.spaceId, spaces.id))
     .innerJoin(users, eq(sitesTable.ownerId, users.id))
-    .where(and(eq(sitesTable.status, 'active'), eq(sitesTable.visibility, 'team')))
+    .where(and(eq(sitesTable.status, 'active'), orgWide(c.env)))
     .orderBy(desc(sitesTable.updatedAt))
     .limit(50)
   return c.json(
@@ -313,7 +335,7 @@ sites.get('/search', requireAuth, async (c) => {
   const db = c.get('db')
   const q = (c.req.query('q') ?? '').trim()
   if (!q) return c.json([])
-  const rows = await searchSites(db, user, q)
+  const rows = await searchSites(db, user, q, undefined, c.env)
   return c.json(
     rows.map((r) => ({
       id: r.id,
@@ -612,7 +634,12 @@ sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, asy
   const pending = sql`exists (select 1 from notifications where id = ${id} and snippet is null)`
   const grant =
     mode === 'team'
-      ? db.update(sitesTable).set({ visibility: 'team' }).where(and(eq(sitesTable.id, row.siteId), pending))
+      ? // Only ever widens: a page that has since been made `public` is already open to the requester,
+        // and setting `team` on it would take it away from its signed-out readers.
+        db
+          .update(sitesTable)
+          .set({ visibility: 'team' })
+          .where(and(eq(sitesTable.id, row.siteId), inArray(sitesTable.visibility, ['private', 'members']), pending))
       : db
           .insert(siteUserShares)
           .select(sql`select ${row.siteId}, ${row.actorId}, 'viewer' where ${pending}`)
@@ -736,7 +763,10 @@ sites.patch('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     expiresAt?: string | null
     status?: SQL
   } = {}
-  if (visibility !== undefined) {
+  // Naming the tier the site is already on changes nothing. Without this, re-sending a stored tier
+  // the caller could no longer SET (`public` after the publishing rule was narrowed, `team` after a
+  // deploy opened sign-up) would quietly move the site to a narrower one.
+  if (visibility !== undefined && visibility !== site.visibility) {
     const vis = writableVisibility(c.env, visibility, user)
     if (!isVisibility(vis)) return c.json({ error: 'invalid visibility' }, 400)
     patch.visibility = vis
@@ -927,7 +957,9 @@ sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async
         // The forker picks the tier (the fork dialog defaults its picker to the source's). Omit it
         // and the source's tier is inherited: a fork of a private site is never silently widened.
         // A copy of a public page is not itself published: the forker makes that call for their own copy.
-        visibility: wantVisibility ?? (site.visibility === 'public' ? defaultVisibility(c.env) : site.visibility),
+        visibility:
+          wantVisibility ??
+          (site.visibility === 'public' ? defaultVisibility(c.env) : inheritedVisibility(c.env, site.visibility)),
         ownerId: user.id,
         forkedFrom: site.id,
       }),

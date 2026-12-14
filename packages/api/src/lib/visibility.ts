@@ -1,7 +1,7 @@
 import type { Visibility } from '../db/schema'
 import type { Bindings } from '../types'
 import { isOpenSignup } from './oauth'
-import { canPublishPublicly, publicSitesEnabled } from './public-sites'
+import { canPublishPublicly } from './public-sites'
 
 // Single source of truth for the visibility tiers accepted on the wire. Shared by the create,
 // upload, update, and admin-filter paths so the accepted set never drifts between them.
@@ -42,10 +42,11 @@ export function writableVisibility(env: WriteEnv, v: unknown, writer?: { email: 
   return vis === 'team' && isOpenSignup(env) ? 'members' : vis
 }
 
-/** `normalizeVisibility` for a value used to FILTER a listing: `public` selects the public tier
- *  where the deploy has one. */
-export function filterVisibility(env: WriteEnv, v: unknown): unknown {
-  return v === 'public' && publicSitesEnabled(env) ? 'public' : normalizeVisibility(v)
+/** `normalizeVisibility` for a value used to FILTER a listing. `public` selects rows stored as
+ *  public, on any deploy: an operator who turned the tier off must still be able to find the pages
+ *  published while it was on. */
+export function filterVisibility(v: unknown): unknown {
+  return v === 'public' ? 'public' : normalizeVisibility(v)
 }
 
 /** The tier a new site gets when the caller names none: `team` inside one company, `private`

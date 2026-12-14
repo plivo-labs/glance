@@ -31,7 +31,7 @@ admin.get('/sites', async (c) => {
 
   const filters = []
   if (statusParam === 'active' || statusParam === 'archived' || statusParam === 'expired') filters.push(eq(sites.status, statusParam))
-  const vis = filterVisibility(c.env, visibilityParam)
+  const vis = filterVisibility(visibilityParam)
   if (isVisibility(vis)) filters.push(eq(sites.visibility, vis))
   const where = filters.length > 0 ? and(...filters) : undefined
 

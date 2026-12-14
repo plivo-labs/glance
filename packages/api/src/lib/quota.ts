@@ -1,3 +1,4 @@
+import { envText } from './env'
 import { and, eq, ne, sql } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import { files, sites } from '../db/schema'
@@ -8,7 +9,7 @@ const MB = 1024 * 1024
 /** The per-account storage cap in bytes, or null when the deploy sets none (the default).
  *  USER_STORAGE_LIMIT_MB is a positive number of megabytes; anything else reads as "no cap". */
 export function userStorageLimitBytes(env: Pick<Bindings, 'USER_STORAGE_LIMIT_MB'>): number | null {
-  const mb = Number(env.USER_STORAGE_LIMIT_MB?.trim())
+  const mb = Number(envText(env.USER_STORAGE_LIMIT_MB) || Number.NaN)
   return Number.isFinite(mb) && mb > 0 ? Math.floor(mb * MB) : null
 }
 
@@ -32,7 +33,10 @@ export async function storageAllows(
   ownerId: string,
   incomingBytes: number,
   exceptSiteId?: string,
-): Promise<{ ok: true } | { ok: false; body: { error: string; limitBytes: number; usedBytes: number } }> {
+  // Who is asking. The figures describe the OWNER's account, so only the owner is told them: an
+  // editor whose redeploy is refused learns that it was refused, not how much the owner stores.
+  callerId: string = ownerId,
+): Promise<{ ok: true } | { ok: false; body: { error: string; limitBytes?: number; usedBytes?: number } }> {
   const limitBytes = userStorageLimitBytes(env)
   if (limitBytes === null) return { ok: true }
   const usedBytes = await storageUsedBy(db, ownerId, exceptSiteId)
@@ -40,6 +44,9 @@ export async function storageAllows(
   const limitMb = Math.round((limitBytes / MB) * 10) / 10
   return {
     ok: false,
-    body: { error: `storage limit of ${limitMb}MB per account exceeded`, limitBytes, usedBytes },
+    body: {
+      error: `storage limit of ${limitMb}MB per account exceeded`,
+      ...(callerId === ownerId ? { limitBytes, usedBytes } : {}),
+    },
   }
 }

@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
-import { events, sites as sitesTable } from '../db/schema'
+import { events, sites as sitesTable, siteUserShares } from '../db/schema'
 import { ANONYMOUS_VIEWER } from '../lib/public-sites'
 import { verifyToken } from '../lib/token'
 import { mintToken, setup as contentSetup } from '../test/content-fixtures'
-import { makeDb, makeKv, seedFile, seedMember, seedSite, seedSpace, seedUser } from '../test/harness'
+import { listMentionableUsers } from '../db/repo'
+import { makeDb, makeKv, seedFile, seedMember, seedNotification, seedSite, seedSpace, seedUser } from '../test/harness'
 import { APP_URL, auth, makeRouteApp, mintUser, type RouteApp } from '../test/route-fixtures'
 import type { AppEnv } from '../types'
 import { auth as authRoutes } from './auth'
@@ -86,8 +87,11 @@ describe('who can make a page public', () => {
     expect(created.status).toBe(201)
     expect(await visibilityOf(s.db, 'made')).toBe('public')
 
-    expect((await uploadAs(s, 'ada', 'uploaded', 'public')).status).toBeLessThan(300)
+    const uploaded = await uploadAs(s, 'ada', 'uploaded', 'public')
+    expect(uploaded.status).toBeLessThan(300)
     expect(await visibilityOf(s.db, 'uploaded')).toBe('public')
+    // The response says what was stored, so a client (the CLI) can report it.
+    expect(((await uploaded.json()) as { visibility?: string }).visibility).toBe('public')
 
     await seedPage(s, 'ada', 'changed', 'private')
     expect((await patch(s, 'ada/changed', 'ada', 'public')).status).toBe(200)
@@ -96,8 +100,10 @@ describe('who can make a page public', () => {
 
   test('an outside account cannot: the page stays signed-in only', async () => {
     const s = await setup()
-    expect((await uploadAs(s, 'bob', 'uploaded', 'public')).status).toBeLessThan(300)
+    const refused = await uploadAs(s, 'bob', 'uploaded', 'public')
+    expect(refused.status).toBeLessThan(300)
     expect(await visibilityOf(s.db, 'uploaded')).toBe('members')
+    expect(((await refused.json()) as { visibility?: string }).visibility).toBe('members')
 
     await seedPage(s, 'bob', 'changed', 'private')
     expect((await patch(s, 'bob/changed', 'bob', 'public')).status).toBe(200)
@@ -245,6 +251,155 @@ describe('a signed-in viewer of a public page', () => {
   })
 })
 
+// Where a public page shows up for signed-in accounts. Inside one company it is still a page every
+// colleague can open, so it keeps its place next to `team`. On a deploy anyone can sign up to it
+// is a page for people who were given the link: it opens, but it is not listed to strangers.
+describe('listing public pages to signed-in accounts', () => {
+  const COMPANY = { ALLOWED_HD: DOMAIN, PUBLIC_SITES_DOMAIN: DOMAIN }
+  const slugs = async (res: Response) => ((await res.json()) as { siteSlug?: string; slug?: string }[]).map((r) => r.siteSlug ?? r.slug)
+
+  test('company deploy: a public page stays in the team feed and in search', async () => {
+    const s = await setup(COMPANY)
+    await seedPage(s, 'ada', 'handbook', 'public', { title: 'Handbook' })
+    expect(await slugs(await meta(s, 'team', 'bob'))).toEqual(['handbook'])
+    expect(await slugs(await meta(s, 'search?q=handbook', 'bob'))).toEqual(['handbook'])
+  })
+
+  test('open sign-up: a stranger finds it in neither, nor on the owner\'s space page', async () => {
+    const s = await setup()
+    await seedPage(s, 'ada', 'handbook', 'public', { title: 'Handbook' })
+    expect(await slugs(await meta(s, 'team', 'bob'))).toEqual([])
+    expect(await slugs(await meta(s, 'search?q=handbook', 'bob'))).toEqual([])
+    const space = await s.app.request('/api/spaces/ada/sites', { headers: auth('bob') }, s.env)
+    expect(await slugs(space)).toEqual([])
+    // It still opens with the link, and its owner still sees it listed.
+    expect((await meta(s, 'ada/handbook', 'bob')).status).toBe(200)
+    const own = await s.app.request('/api/spaces/ada/sites', { headers: auth('ada') }, s.env)
+    expect(await slugs(own)).toEqual(['handbook'])
+  })
+
+  test('company deploy: the space page lists it to a colleague, like a team page', async () => {
+    const s = await setup(COMPANY)
+    await seedPage(s, 'ada', 'handbook', 'public')
+    const space = await s.app.request('/api/spaces/ada/sites', { headers: auth('bob') }, s.env)
+    expect(await slugs(space)).toEqual(['handbook'])
+  })
+
+  test('the people of a public page\'s space can still be mentioned on it', async () => {
+    const s = await setup()
+    await seedSpace(s.db, { id: 'grp', slug: 'grp', type: 'group', createdBy: 'ada' })
+    await seedMember(s.db, 'grp', 'ada')
+    await seedMember(s.db, 'grp', 'bob')
+    const id = await seedSite(s.db, { spaceId: 'grp', ownerId: 'ada', slug: 'doc', visibility: 'public' })
+    const site = { id, spaceId: 'grp', visibility: 'public' as const, ownerId: 'ada', status: 'active' as const }
+    expect((await listMentionableUsers(s.db, site, 'ada', true)).map((u) => u.id)).toEqual(['bob'])
+    // And nobody else: with open sign-up a public page is not a directory of every account.
+    await mintUser(s.db, s.kv, 'cy', { email: 'cy@yahoo.com' })
+    expect((await listMentionableUsers(s.db, site, 'ada', true)).map((u) => u.id)).toEqual(['bob'])
+    // Nor is a `team` page left over from before the deploy opened sign-up.
+    expect((await listMentionableUsers(s.db, { ...site, visibility: 'team' }, 'ada', true)).map((u) => u.id)).toEqual(['bob'])
+    // Inside one company both tiers reach every colleague, as `team` always did.
+    for (const visibility of ['team', 'public'] as const) {
+      const all = await listMentionableUsers(s.db, { ...site, visibility }, 'ada')
+      expect(all.map((u) => u.id).sort()).toEqual(['bob', 'cy'])
+    }
+  })
+
+  test('the mention list a route returns follows the deploy mode', async () => {
+    const open = await setup()
+    await seedPage(open, 'ada', 'doc', 'public')
+    // A stranger who was handed the link is told about nobody attached to the page.
+    const strangers = await meta(open, 'ada/doc/mentionable', 'bob')
+    expect(await strangers.json()).toEqual([])
+    // Someone the page is shared with still sees its people.
+    const pageId = (await open.db.select().from(sitesTable).where(eq(sitesTable.slug, 'doc')))[0]?.id as string
+    await open.db.insert(siteUserShares).values({ siteId: pageId, userId: 'bob', role: 'viewer' })
+    const sharee = await meta(open, 'ada/doc/mentionable', 'bob')
+    expect(((await sharee.json()) as { id: string }[]).map((u) => u.id)).toEqual(['ada'])
+    const company = await setup(COMPANY)
+    await seedPage(company, 'ada', 'doc', 'public')
+    await mintUser(company.db, company.kv, 'cy', { email: `cy@${DOMAIN}` })
+    const colleagues = await meta(company, 'ada/doc/mentionable', 'bob')
+    expect(((await colleagues.json()) as { id: string }[]).map((u) => u.id).sort()).toEqual(['ada', 'cy'])
+  })
+
+  test('open sign-up: a team page left over from before is not found by search either', async () => {
+    const s = await setup()
+    await seedPage(s, 'ada', 'legacy', 'team', { title: 'Legacy' })
+    expect(await slugs(await meta(s, 'search?q=legacy', 'bob'))).toEqual([])
+    expect(await slugs(await meta(s, 'search?q=legacy', 'ada'))).toEqual(['legacy'])
+  })
+
+  test('re-sending the tier a page is already on never moves it', async () => {
+    // Bob's page went public while everyone could publish; the rule was then narrowed to one domain.
+    const s = await setup()
+    await seedPage(s, 'bob', 'mine', 'public')
+    expect((await patch(s, 'bob/mine', 'bob', 'public')).status).toBe(200)
+    expect(await visibilityOf(s.db, 'mine')).toBe('public')
+    // Same for a team page on a deploy that has since opened sign-up.
+    await seedPage(s, 'bob', 'old', 'team')
+    expect((await patch(s, 'bob/old', 'bob', 'team')).status).toBe(200)
+    expect(await visibilityOf(s.db, 'old')).toBe('team')
+    // Actually asking for a different tier still goes through the rules.
+    expect((await patch(s, 'bob/old', 'bob', 'public')).status).toBe(200)
+    expect(await visibilityOf(s.db, 'old')).toBe('members')
+  })
+
+  test('an editor\'s redeploy is told the tier the page is really on', async () => {
+    const s = await setup()
+    const id = await seedPage(s, 'bob', 'theirs', 'private')
+    await s.db.insert(siteUserShares).values({ siteId: id, userId: 'ada', role: 'editor' })
+    const fd = new FormData()
+    fd.append('files', new File(['<h1>v2</h1>'], 'index.html', { type: 'text/html' }))
+    fd.append('visibility', 'public')
+    fd.append('expectedVersion', '0')
+    const res = await s.app.request(
+      '/api/upload/bob/theirs?replace=true',
+      { method: 'POST', headers: { Authorization: 'Bearer tok-ada', Origin: APP_URL }, body: fd },
+      s.env,
+    )
+    expect(res.status).toBe(200)
+    expect(((await res.json()) as { visibility?: string }).visibility).toBe('private')
+    expect(await visibilityOf(s.db, 'theirs')).toBe('private')
+  })
+
+  test('default deploy: the team feed query is the plain team filter', async () => {
+    const s = await setup({ ALLOWED_HD: DOMAIN })
+    await seedPage(s, 'ada', 'stray', 'public') // a row the default deploy can never store
+    await seedPage(s, 'ada', 'shared', 'team')
+    expect(await slugs(await meta(s, 'team', 'bob'))).toEqual(['shared'])
+  })
+
+  test('answering an old access request with "team" never narrows a page that is now public', async () => {
+    const s = await setup(COMPANY)
+    const id = await seedPage(s, 'ada', 'doc', 'public')
+    const request = await seedNotification(s.db, { recipientId: 'ada', actorId: 'bob', siteId: id, type: 'access_request' })
+    const res = await s.app.request(
+      `/api/sites/access-requests/${request}/approve`,
+      { method: 'POST', headers: auth('ada'), body: JSON.stringify({ mode: 'team' }) },
+      s.env,
+    )
+    expect(res.status).toBeLessThan(500)
+    expect(await visibilityOf(s.db, 'doc')).toBe('public')
+    expect((await meta(s, 'ada/doc')).status).toBe(200)
+  })
+})
+
+describe('admin site list', () => {
+  test('can be filtered to rows stored as public, even after the tier is turned off', async () => {
+    for (const vars of [{ PUBLIC_SITES_DOMAIN: DOMAIN }, {}]) {
+      const s = await setup(vars)
+      await mintUser(s.db, s.kv, 'root', { role: 'superadmin' })
+      await seedPage(s, 'ada', 'open', 'public')
+      await seedPage(s, 'ada', 'closed', 'private')
+      const res = await s.app.request('/api/admin/sites?visibility=public', { headers: auth('root') }, s.env)
+      const body = (await res.json()) as { sites?: { siteSlug: string }[] } | { siteSlug: string }[]
+      const rows = Array.isArray(body) ? body : (body.sites ?? [])
+      expect(rows.map((r) => r.siteSlug)).toEqual(['open'])
+    }
+  })
+})
+
 describe('GET /api/auth/me', () => {
   async function me(vars: Record<string, unknown>, email: string) {
     const db = makeDb()
@@ -262,6 +417,11 @@ describe('GET /api/auth/me', () => {
     return (await res.json()) as Record<string, unknown>
   }
 
+  test('says whether the deploy has the tier at all, apart from who may publish', async () => {
+    expect((await me({ PUBLIC_SITES_DOMAIN: DOMAIN }, 'bob@gmail.com')).publicSites).toBe(true)
+    expect('publicSites' in (await me({}, `ada@${DOMAIN}`))).toBe(false)
+  })
+
   test('says who may publish publicly, and says nothing on a default deploy', async () => {
     expect((await me({ PUBLIC_SITES_DOMAIN: DOMAIN }, `ada@${DOMAIN}`)).canPublishPublic).toBe(true)
     expect('canPublishPublic' in (await me({ PUBLIC_SITES_DOMAIN: DOMAIN }, 'bob@gmail.com'))).toBe(false)
@@ -271,7 +431,8 @@ describe('GET /api/auth/me', () => {
 
 describe('content worker', () => {
   async function page(visibility: 'private' | 'team' | 'public', over = {}) {
-    const s = contentSetup()
+    const base = contentSetup()
+    const s = { ...base, env: { ...(base.env as object), PUBLIC_SITES_DOMAIN: DOMAIN } as typeof base.env }
     const owner = await seedUser(s.db)
     const sp = await seedSpace(s.db, { createdBy: owner, slug: 'sp' })
     const siteId = await seedSite(s.db, { spaceId: sp, ownerId: owner, slug: 'site', visibility, ...over })
@@ -279,8 +440,35 @@ describe('content worker', () => {
     await seedFile(s.db, s.r2, siteId, { path: 'notes.md', text: '# notes', mimeType: 'text/markdown' })
     const get = async (path: string, token = mintToken(ANONYMOUS_VIEWER, 'sp/site')) =>
       s.app.request(`/_t/${await token}/sp/site/${path}`, {}, s.env)
-    return { ...s, siteId, owner, get }
+    // The same request against a content worker whose deploy has no public tier (any more).
+    const getWithTierOff = async (path: string) =>
+      s.app.request(`/_t/${await mintToken(ANONYMOUS_VIEWER, 'sp/site')}/sp/site/${path}`, {}, base.env)
+    return { ...s, siteId, owner, get, getWithTierOff, envWithTierOff: base.env }
   }
+
+  test('turning the tier off stops a visitor link that was already handed out', async () => {
+    const s = await page('public')
+    expect((await s.get('index.html')).status).toBe(200)
+    expect((await s.getWithTierOff('index.html')).status).toBe(403)
+    // A signed-in viewer's token is not affected by the setting.
+    const viewer = await seedUser(s.db)
+    const signedIn = await s.app.request(`/_t/${await mintToken(viewer, 'sp/site')}/sp/site/index.html`, {}, s.envWithTierOff)
+    expect(signedIn.status).toBe(200)
+  })
+
+  test('a visitor gets no folder listing, only files asked for by name', async () => {
+    const s = await page('public')
+    await seedFile(s.db, s.r2, s.siteId, { path: 'attachments/budget.csv', text: 'a,b', mimeType: 'text/csv' })
+    await seedFile(s.db, s.r2, s.siteId, { path: 'attachments/draft.md', text: '# draft', mimeType: 'text/markdown' })
+    const listing = await s.get('attachments/')
+    expect(listing.status).toBe(404)
+    expect(await listing.text()).not.toContain('budget.csv')
+    expect((await s.get('attachments/budget.csv')).status).toBe(200)
+    // Control: a signed-in viewer still gets the listing.
+    const signedIn = await s.get('attachments/', mintToken(s.owner, 'sp/site'))
+    expect(signedIn.status).toBe(200)
+    expect(await signedIn.text()).toContain('budget.csv')
+  })
 
   test('serves a public page to a visitor token, out of search indexes', async () => {
     const s = await page('public')

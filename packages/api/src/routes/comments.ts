@@ -1,3 +1,4 @@
+import { isOpenSignup } from '../lib/oauth'
 import { and, eq } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import type { BatchItem, BatchResponse } from 'drizzle-orm/batch'
@@ -218,7 +219,7 @@ async function notifyForComment(
           : []
         let mentionRecipients: string[] = []
         if (requested.length > 0) {
-          const allowed = new Set((await listMentionableUsers(db, site, callerId)).map((u) => u.id))
+          const allowed = new Set((await listMentionableUsers(db, site, callerId, isOpenSignup(c.env))).map((u) => u.id))
           mentionRecipients = requested.filter((id) => allowed.has(id))
         }
 
@@ -470,7 +471,7 @@ comments.get('/:space/:site/comments', async (c) => {
 comments.get('/:space/:site/mentionable', async (c) => {
   const gate = await gated(c)
   if (gate instanceof Response) return gate
-  return c.json(await listMentionableUsers(c.get('db'), gate.site, c.get('user').id))
+  return c.json(await listMentionableUsers(c.get('db'), gate.site, c.get('user').id, isOpenSignup(c.env)))
 })
 
 // GET — stream a voice comment's audio. S9c: the access facts, the comment, and its thread

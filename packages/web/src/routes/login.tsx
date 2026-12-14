@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { type LoaderFunctionArgs, redirect, useLoaderData, useSearchParams } from 'react-router'
 import { api, ApiError } from '../lib/api'
-import { accessNote, legalLinks, loginFeatures } from '../lib/loginCopy'
+import { accessNote, deniedMessage, legalLinks, loginFeatures } from '../lib/loginCopy'
 import { safeNext } from '../lib/nav'
 import type { Me, PublicConfig } from '../lib/types'
 import { CopyButton } from '@/components/CopyButton'
@@ -15,7 +15,6 @@ import '@/tailwind.css'
 const REPO_URL = 'https://github.com/plivo-labs/glance'
 
 const ERRORS: Record<string, string> = {
-  denied: 'Wrong door — Glance is restricted to approved work accounts.',
   oauth: "Sign-in didn't go through. Try again.",
   state: 'Sign-in session expired before it finished. Start over.',
   exchange: "Couldn't finish the handshake with your sign-in provider. Try again.",
@@ -193,7 +192,7 @@ export function Component() {
             </div>
 
             <div className="rounded border bg-card p-6">
-              {error && <ErrorBanner className="mb-4">{ERRORS[error] ?? 'Sign-in error.'}</ErrorBanner>}
+              {error && <ErrorBanner className="mb-4">{error === 'denied' ? deniedMessage(openSignup) : (ERRORS[error] ?? 'Sign-in error.')}</ErrorBanner>}
               {oidcEnabled && (
                 <Button size="lg" className="h-11 w-full" onClick={() => signIn('oidc')}>
                   Sign in with {oidcName}

@@ -122,6 +122,17 @@ describe('open signup: the team tier is never stored', () => {
     expect(await res.json()).toEqual([])
   })
 
+  test('a fork does not copy a team tier left over from before the deploy opened sign-up', async () => {
+    const { app, env, db } = await setup(OPEN)
+    await seedSpace(db, { id: 'bob', slug: 'bob', type: 'personal', createdBy: 'bob' })
+    await seedMember(db, 'bob', 'bob')
+    await seedSite(db, { id: 's', spaceId: 'ada', ownerId: 'ada', slug: 'doc', visibility: 'team' })
+    const res = await app.request('/api/sites/ada/doc/fork', { method: 'POST', headers: auth('bob'), body: '{}' }, env)
+    expect(res.status).toBe(200)
+    const copy = (await db.select().from(sitesTable).where(eq(sitesTable.ownerId, 'bob')))[0]
+    expect(copy?.visibility).toBe('members')
+  })
+
   test('an access request cannot be answered by opening the site to everyone', async () => {
     const { app, env, db } = await setup(OPEN)
     await seedSite(db, { id: 's', spaceId: 'ada', ownerId: 'ada', slug: 'doc', visibility: 'private' })

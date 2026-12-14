@@ -137,6 +137,7 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
         id: sites.id,
         ownerId: sites.ownerId,
         contentVersion: sites.contentVersion,
+        visibility: sites.visibility,
         status: sites.status,
         expiresAt: sites.expiresAt,
       })
@@ -217,6 +218,7 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     existing?.ownerId ?? user.id,
     items.reduce((sum, { file }) => sum + file.size, 0),
     existing?.id,
+    user.id,
   )
   if (!quota.ok) return c.json(quota.body, 413)
 
@@ -401,5 +403,15 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     fileCount: newRows.length,
     contentVersion: newVersion,
     expiresAt: nextExpiresAt,
+    // The tier the site is on after this upload, which is not always the one asked for (`public`
+    // from an account that may not publish, `team` on an open-signup deploy). Lets a client say so.
+    visibility: isCreate
+      ? isVisibility(visibility)
+        ? visibility
+        : defaultVisibility(c.env)
+      : // A replace changes the tier only for the owner, and only when one was sent (see the swap).
+        hasVisibility && isVisibility(visibility) && !actingAsEditor
+        ? visibility
+        : existing.visibility,
   })
 })

@@ -1,3 +1,4 @@
+import { isOpenSignup } from '../lib/oauth'
 import { and, desc, eq, ne, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -140,7 +141,12 @@ spaces.get('/:slug/sites', requireAuth, async (c) => {
 
   const isMember = memberRows.length > 0
   const shared = foldSharedSiteRoles(direct, viaGroup)
-  const visible = rows.filter((s) => checkAccess(s, user, isMember, shared.has(s.id)).ok)
+  // On an open-signup deploy a `public` page is for people who were given its link. It opens for
+  // any signed-in account, but it is not LISTED here to one with no other tie to it, or a space's
+  // address (a guessable handle) would be an index of everything its owner published.
+  const linkOnly = (s: (typeof rows)[number]) =>
+    s.visibility === 'public' && isOpenSignup(c.env) && !isMember && s.ownerId !== user.id && !shared.has(s.id)
+  const visible = rows.filter((s) => checkAccess(s, user, isMember, shared.has(s.id)).ok && !linkOnly(s))
   return c.json(
     visible.map((s) => ({
       ...toFeedRow(s, c.env.APP_URL),

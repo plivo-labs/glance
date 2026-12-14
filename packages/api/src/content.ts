@@ -17,7 +17,7 @@ import { fetchAccessFacts, isSharedFromFacts, resolveSite } from './lib/site-acc
 import { THEME_CSS, THEMES_VERSION } from './themes/css'
 import { THEME_FONTS } from './themes/fonts'
 import { verifyToken } from './lib/token'
-import { ANONYMOUS_VIEWER } from './lib/public-sites'
+import { ANONYMOUS_VIEWER, publicSitesEnabled } from './lib/public-sites'
 import type { Bindings } from './types'
 
 // Re-exported so cache-key consumers (tests) keep a single import site next to the route.
@@ -142,8 +142,11 @@ app.get('/_t/:token/:space/:site/*', async (c) => {
   if (!userId) return c.text('Invalid or expired link', 403)
   if (userId !== ANONYMOUS_VIEWER) return serve(c, space, site, restOf(c.req.url, 4), userId)
   // A signed-out visitor's token (minted only for a public site, only where the deploy has that
-  // tier). Served while the site is still public, and kept out of search indexes: the address
-  // carries a token that expires, so an indexed copy would only ever be a dead link.
+  // tier). The setting is checked again HERE, not only at mint: turning the tier off must stop a
+  // link that was handed out a minute ago, so this worker needs PUBLIC_SITES_DOMAIN as well.
+  if (!publicSitesEnabled(c.env)) return c.text('Forbidden', 403)
+  // Served while the site is still public, and kept out of search indexes: the address carries a
+  // token that expires, so an indexed copy would only ever be a dead link.
   const res = await serve(c, space, site, restOf(c.req.url, 4), null, true)
   const out = new Response(res.body, res)
   out.headers.set('x-robots-tag', 'noindex, nofollow')
@@ -222,7 +225,9 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
     if (dir === '' && all.length === 1) {
       file = all[0]
     } else {
-      const here = all.map((f) => f.path).filter((p) => p.startsWith(dir))
+      // A listing is a file manifest by another name, and a visitor gets none: for them a folder
+      // without an index is simply not found.
+      const here = anonymous ? [] : all.map((f) => f.path).filter((p) => p.startsWith(dir))
       if (here.length > 0) return directoryListing(c, `${spaceSlug}/${siteSlug}`, here, dir)
     }
   }

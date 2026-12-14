@@ -174,7 +174,7 @@ A revoked key stops authenticating immediately. One documented exception: a
 
 `siteSlug` must be a valid slug and not a reserved word (`docs` among them, which is broader than
 the space-level collision that motivated it — a site literally named `docs` is rejected `400`).
-Visibility is `private`, `team`, or a share list; there is no public tier — every viewer needs a login.
+Visibility is `private`, `members`, `team`, or a share list, and every viewer needs a login. The one exception is a deploy that sets `PUBLIC_SITES_DOMAIN` (see DEPLOY.md): there `public` is a real tier for accounts allowed to publish, and a public page opens without a login. Everywhere else `public` is accepted and stored as `team`. The upload response's `visibility` field reports the tier actually stored.
 
 ## Deploy files
 

@@ -14,18 +14,19 @@ import (
 )
 
 type deployState struct {
-	existsBody      string // response body for the /exists endpoint
-	existsStatus    int    // status for /exists; 0 -> 200
-	spacesMineHit   bool
-	uploadPath      string
-	uploadQuery     string
-	visibility      string
-	theme           string            // the theme form field's value, when sent
-	themeSent       bool              // whether a theme field appeared at all (explicit-only contract)
-	expires         string            // the expires form field's value, when sent
-	expiresSent     bool              // whether an expires field appeared at all (explicit-only contract)
-	expectedVersion string            // the expectedVersion form field, if sent
-	files           map[string]string // rel filename -> contents (unstripped)
+	existsBody       string // response body for the /exists endpoint
+	existsStatus     int    // status for /exists; 0 -> 200
+	spacesMineHit    bool
+	uploadPath       string
+	uploadQuery      string
+	visibility       string
+	storedVisibility string            // the tier the fake server reports back; "" = an older server, no field
+	theme            string            // the theme form field's value, when sent
+	themeSent        bool              // whether a theme field appeared at all (explicit-only contract)
+	expires          string            // the expires form field's value, when sent
+	expiresSent      bool              // whether an expires field appeared at all (explicit-only contract)
+	expectedVersion  string            // the expectedVersion form field, if sent
+	files            map[string]string // rel filename -> contents (unstripped)
 }
 
 func newDeployServer(t *testing.T) (*httptest.Server, *deployState) {
@@ -69,7 +70,11 @@ func newDeployServer(t *testing.T) (*httptest.Server, *deployState) {
 					st.expectedVersion = string(data)
 				}
 			}
-			io.WriteString(w, `{"url":"https://g`+strings.TrimPrefix(r.URL.Path, "/api/upload")+`"}`)
+			stored := ""
+			if st.storedVisibility != "" {
+				stored = `,"visibility":"` + st.storedVisibility + `"`
+			}
+			io.WriteString(w, `{"url":"https://g`+strings.TrimPrefix(r.URL.Path, "/api/upload")+`"`+stored+`}`)
 		default:
 			w.WriteHeader(404)
 		}
@@ -86,6 +91,64 @@ func writeFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// --visibility public is sent to the server as asked, and the CLI always says how it ended.
+func TestDeployPublic(t *testing.T) {
+	run := func(t *testing.T, stored string, args ...string) (sent, stdout, stderr string) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "page")
+		writeFile(t, filepath.Join(dir, "index.html"), "<h1>hi</h1>")
+		srv, st := newDeployServer(t)
+		st.storedVisibility = stored
+		c, out := newTestClient(srv.URL, "tok")
+		var errOut bytes.Buffer
+		c.errOut = &errOut
+		if err := c.deploy(append([]string{dir}, args...)); err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		return st.visibility, out.String(), errOut.String()
+	}
+
+	t.Run("stored-public-is-confirmed", func(t *testing.T) {
+		sent, stdout, stderr := run(t, "public", "--visibility", "public")
+		if sent != "public" {
+			t.Fatalf("sent visibility = %q, want public (the server decides)", sent)
+		}
+		if !strings.Contains(stdout, "Public: anyone with the link") {
+			t.Errorf("stdout should confirm the page is public, got %q", stdout)
+		}
+		if strings.Contains(stderr, "NOT public") {
+			t.Errorf("unexpected note: %q", stderr)
+		}
+	})
+
+	t.Run("narrowed-by-the-server-is-said-out-loud", func(t *testing.T) {
+		sent, stdout, stderr := run(t, "members", "--visibility", "public")
+		if sent != "public" {
+			t.Fatalf("sent visibility = %q, want public", sent)
+		}
+		if strings.Contains(stdout, "Public:") {
+			t.Errorf("must not claim the page is public: %q", stdout)
+		}
+		if !strings.Contains(stderr, "NOT public (stored as members)") {
+			t.Errorf("stderr should say it is not public, got %q", stderr)
+		}
+	})
+
+	t.Run("older-server-without-the-field-is-not-claimed-public", func(t *testing.T) {
+		_, stdout, stderr := run(t, "", "--visibility", "public")
+		if strings.Contains(stdout, "Public:") || !strings.Contains(stderr, "NOT public") {
+			t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
+
+	t.Run("other-tiers-print-nothing-extra", func(t *testing.T) {
+		_, stdout, stderr := run(t, "team")
+		if strings.Contains(stdout, "Public") || strings.Contains(stderr, "public") {
+			t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
 }
 
 func TestDeployCommand(t *testing.T) {

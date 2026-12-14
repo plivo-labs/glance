@@ -101,11 +101,11 @@ func (c *client) deploy(argv []string) error {
 		fmt.Fprintln(c.errOut, "note: --visibility group is now 'members' (this space's people) — using members.")
 		visibility = "members"
 	}
-	// The `public` tier was removed (no anonymous access); old scripts fall back to `team`.
-	if visibility == "public" {
-		fmt.Fprintln(c.errOut, "note: --visibility public was removed — using team (everyone in your org).")
-		visibility = "team"
-	}
+	// `public` goes to the server as asked. An instance with a public tier stores it for an account
+	// that may publish (anyone with the link, no sign-in); every other instance or account gets the
+	// broadest signed-in tier instead. Which of the two happened is reported after the upload, from
+	// the tier the server says it stored.
+	askedPublic := visibilitySet && visibility == "public"
 	// Optional design theme. Sent explicit-only (the visibility idiom below): absent on replace →
 	// server keeps the current theme. `--theme default` (or `none`) resets to the page's own
 	// design — the server treats both as clear.
@@ -129,7 +129,7 @@ func (c *client) deploy(argv []string) error {
 		return fmt.Errorf("--expires needs a value, e.g. 7d, 2026-12-31, or none to clear it.")
 	}
 	if path == "" {
-		return fmt.Errorf("Usage: glance deploy <path> [--space <slug>] [--name <slug>] [--visibility team|private|members] [--theme <slug>|default] [--expires 7d|<date>|none] [--include-hidden]")
+		return fmt.Errorf("Usage: glance deploy <path> [--space <slug>] [--name <slug>] [--visibility team|private|members|public] [--theme <slug>|default] [--expires 7d|<date>|none] [--include-hidden]")
 	}
 	if err := c.requireAuth(); err != nil {
 		return err
@@ -301,11 +301,24 @@ func (c *client) deploy(argv []string) error {
 	var out struct {
 		URL       string  `json:"url"`
 		ExpiresAt *string `json:"expiresAt"`
+		// The tier the server stored. Absent from servers that predate the field.
+		Visibility string `json:"visibility"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.out, "✓ Deployed → %s\n", out.URL)
+	// Going public is the one tier that reaches people without an account, so the outcome is always
+	// spelled out: either it is public, or it is not and the link still needs a sign-in.
+	if out.Visibility == "public" {
+		fmt.Fprintln(c.out, "  Public: anyone with the link can open it, without signing in.")
+	} else if askedPublic {
+		stored := out.Visibility
+		if stored == "" {
+			stored = "a signed-in tier"
+		}
+		fmt.Fprintf(c.errOut, "note: this page is NOT public (stored as %s). Public pages are not enabled on this instance, or not for this account; viewers need to sign in.\n", stored)
+	}
 	if out.ExpiresAt != nil {
 		fmt.Fprintf(c.out, "  Expires %s\n", *out.ExpiresAt)
 	}

@@ -71,10 +71,10 @@ describe('writing the public tier', () => {
     expect(isVisibility(writableVisibility(ON, 'nonsense', staff))).toBe(false)
   })
 
-  test('a listing can be filtered by public only where the tier exists', () => {
-    expect(filterVisibility(ON, 'public')).toBe('public')
-    expect(filterVisibility(OFF, 'public')).toBe('team')
-    expect(filterVisibility(ON, 'group')).toBe('members')
+  test('a listing can always be filtered by rows stored as public', () => {
+    expect(filterVisibility('public')).toBe('public')
+    expect(filterVisibility('group')).toBe('members')
+    expect(filterVisibility('team')).toBe('team')
   })
 })
 

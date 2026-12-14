@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { accessNote, legalLinks, loginFeatures } from './loginCopy'
+import { accessNote, legalLinks, loginFeatures, deniedMessage } from './loginCopy'
 
 describe('login copy', () => {
   test('a single-company deploy keeps its pitch and its approved-accounts note', () => {
@@ -32,5 +32,13 @@ describe('login copy', () => {
       { label: 'Privacy', href: 'https://e.com/privacy' },
     ])
     expect(legalLinks({ privacyUrl: 'https://e.com/privacy' })).toEqual([{ label: 'Privacy', href: 'https://e.com/privacy' }])
+  })
+})
+
+describe('deniedMessage', () => {
+  test('a company deploy says it is restricted; an open one does not', () => {
+    expect(deniedMessage(false)).toContain('approved work accounts')
+    expect(deniedMessage(true)).not.toContain('work accounts')
+    expect(deniedMessage(true)).toContain('verified')
   })
 })

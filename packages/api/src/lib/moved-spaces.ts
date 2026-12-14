@@ -1,3 +1,4 @@
+import { envText } from './env'
 import type { Bindings } from '../types'
 
 // Spaces that used to live on this address and now live on another instance.
@@ -26,7 +27,7 @@ const memo = new WeakMap<KVNamespace, { at: number; slugs: ReadonlySet<string> }
 /** The origin moved spaces redirect to, or null when the feature is off. A value that is not an
  *  http(s) URL, or that points back at this deploy (a redirect loop), also reads as off. */
 export function movedSpacesOrigin(env: Pick<Bindings, 'MOVED_SPACES_ORIGIN' | 'APP_URL'>): string | null {
-  const raw = env.MOVED_SPACES_ORIGIN?.trim()
+  const raw = envText(env.MOVED_SPACES_ORIGIN)
   if (!raw) return null
   let origin: string
   try {

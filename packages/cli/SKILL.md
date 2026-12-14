@@ -30,7 +30,7 @@ Put it in your shell profile to make it permanent. Token + URL are saved to `~/.
 | command | what it does |
 |---|---|
 | `glance login` | device-code flow: prints a URL + code, opens a browser, polls until you approve, saves the token |
-| `glance deploy <path> [--space <slug>] [--name <slug>] [--visibility team\|private\|members] [--expires 7d\|<date>\|none]` | uploads a file or a folder |
+| `glance deploy <path> [--space <slug>] [--name <slug>] [--visibility team\|private\|members\|public] [--expires 7d\|<date>\|none]` | uploads a file or a folder |
 | `glance list` | lists your sites — `space/slug  visibility  url` |
 | `glance delete <space/slug>` | confirms (y/N), then deletes |
 | `glance move <space/slug> <new-space>` | moves a site to another space you belong to (keeps its files, comments, shares) |
@@ -211,9 +211,11 @@ You can update that site's content even though you don't own it and aren't in it
 **Editing etiquette — content, not chrome.** As an editor you own the *content*, not the site's look. Add or remove sections, update copy, correct data — but keep the owner's styling and layout intact: don't restyle, re-theme, change the CSS/structure, or re-lay-out the page. The owner set the design; an editor fills it in. (Renaming, moving, deleting, changing visibility, or editing the title aren't yours to do at all — those stay with the owner.)
 
 ## Visibility values
-`team` (default) · `private` · `members`.
+`team` (default) · `private` · `members` · `public` (only on instances that enable it).
 
-`members` = people in the site's own space only (it was renamed from `group`; the old value is still accepted and mapped to `members`). There is no public/anonymous tier — `public` is still accepted on the wire but mapped to `team` (everyone in your org).
+`members` = people in the site's own space only (it was renamed from `group`; the old value is still accepted and mapped to `members`). `public` = anyone with the link, **no sign-in**. It exists only on an instance whose operator enabled public pages, and only for accounts allowed to publish there. Everywhere else `public` is still accepted but stored as the broadest signed-in tier (`team`, or `members` on an open sign-up instance). The CLI always tells you which happened: `Public: anyone with the link can open it, without signing in.` after the deploy line, or a `note: this page is NOT public (stored as …)`.
+
+**Never pass `--visibility public` unless the user explicitly asked for the page to be open to people without an account.** "Share it with the team" or "make it visible to everyone here" means `team`, not `public`.
 
 ## Saving data from your pages — `glance.db` (experimental)
 
@@ -383,7 +385,7 @@ When the user wants to understand — or share understanding of — a codebase, 
 ```bash
 glance deploy <file>.html      # --name defaults to the filename slug; renders at the site root
 ```
-Report the returned `✓ Deployed → <url>` as the deliverable — not the prose. Visibility defaults to `team`; there is no public tier — every viewer needs a Glance login. Re-deploying the same name prompts `Replace? (y/N)` and updates the live URL in place — matches the "living doc" behavior above.
+Report the returned `✓ Deployed → <url>` as the deliverable — not the prose. Visibility defaults to `team`, and every viewer needs a Glance login unless the user explicitly asked for a `public` page (see Visibility values). Re-deploying the same name prompts `Replace? (y/N)` and updates the live URL in place — matches the "living doc" behavior above.
 
 ### Anti-patterns
 - Explaining from memory/assumption instead of reading the code.

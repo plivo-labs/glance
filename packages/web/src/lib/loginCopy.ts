@@ -50,3 +50,12 @@ export function legalLinks(config: Pick<PublicConfig, 'termsUrl' | 'acceptableUs
     { label: 'Privacy', href: config.privacyUrl },
   ].filter((l): l is { label: string; href: string } => typeof l.href === 'string' && l.href !== '')
 }
+
+/** What a refused sign-in is told. One company's deploy refuses accounts outside it. A deploy
+ *  anyone can sign up to has no such rule, so there the wording blames nothing in particular: the
+ *  usual cause is an email the provider has not verified, but a provider-side refusal lands here too. */
+export function deniedMessage(openSignup: boolean): string {
+  return openSignup
+    ? "Couldn't sign you in with that account. Check that its email address is verified, then try again."
+    : 'Wrong door — Glance is restricted to approved work accounts.'
+}

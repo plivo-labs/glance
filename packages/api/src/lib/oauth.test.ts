@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { acceptedGoogleEmail, isAllowedEmailDomain, isOpenSignup } from './oauth'
+import { acceptedGoogleEmail, isAllowedEmailDomain, isOpenSignup, googleProvesMailbox } from './oauth'
 
 const company = { ALLOWED_HD: 'example.com' }
 const open = { ALLOWED_HD: '*' }
@@ -58,5 +58,31 @@ describe('isOpenSignup / isAllowedEmailDomain', () => {
     expect(isAllowedEmailDomain(company, 'ada@example.com')).toBe(true)
     expect(isAllowedEmailDomain(company, 'ada@sub.example.com')).toBe(false)
     expect(isAllowedEmailDomain(company, 'ada@notexample.com')).toBe(false)
+  })
+})
+
+describe('ALLOWED_HD is compared the same way for the address and the hd claim', () => {
+  test('a capital or a stray space in the setting does not refuse every sign-in', () => {
+    const claims = { email: 'ada@example.com', email_verified: true, hd: 'example.com' }
+    expect(acceptedGoogleEmail({ ALLOWED_HD: 'Example.com ' }, claims)).toBe('ada@example.com')
+    expect(acceptedGoogleEmail({ ALLOWED_HD: 'example.com' }, { ...claims, hd: 'other.com' })).toBeNull()
+    expect(acceptedGoogleEmail({ ALLOWED_HD: 'example.com' }, { ...claims, hd: undefined })).toBeNull()
+  })
+})
+
+describe('googleProvesMailbox', () => {
+  const OPEN = { ALLOWED_HD: '*' }
+  test('a single-domain deploy has already required hd', () => {
+    expect(googleProvesMailbox({ ALLOWED_HD: 'example.com' }, {}, 'ada@example.com')).toBe(true)
+  })
+  test('open sign-up: a Workspace account of the address\'s domain, or a gmail address', () => {
+    expect(googleProvesMailbox(OPEN, { hd: 'example.com' }, 'ada@example.com')).toBe(true)
+    expect(googleProvesMailbox(OPEN, { hd: 'Example.com' }, 'ada@example.com')).toBe(true)
+    expect(googleProvesMailbox(OPEN, {}, 'ada@gmail.com')).toBe(true)
+  })
+  test('open sign-up: a consumer account on a company address, or another domain\'s hd, does not', () => {
+    expect(googleProvesMailbox(OPEN, {}, 'ada@example.com')).toBe(false)
+    expect(googleProvesMailbox(OPEN, { hd: 'evil.com' }, 'ada@example.com')).toBe(false)
+    expect(googleProvesMailbox(OPEN, {}, 'ada@notgmail.com')).toBe(false)
   })
 })

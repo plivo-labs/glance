@@ -2,6 +2,8 @@
 // the route feeds these the facts (token, DB state) and acts on the verdict, so the
 // security-critical logic stays unit-testable.
 
+import { envText } from './env'
+
 const enc = new TextEncoder()
 
 /**
@@ -81,7 +83,7 @@ export interface PublicConfigInput {
 
 /** `raw` when it is an absolute http(s) URL, else null: these land in an `href` on the login page. */
 export function httpUrlOrNull(raw: string | undefined): string | null {
-  const value = raw?.trim()
+  const value = envText(raw)
   if (!value) return null
   try {
     const { protocol } = new URL(value)

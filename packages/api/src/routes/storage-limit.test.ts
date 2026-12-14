@@ -94,7 +94,12 @@ describe('per-account storage cap on upload', () => {
     await seedUserShare(db, shared, 'bob', 'editor')
 
     const edit = (size: number) => deploy(app, env, 'bob', 'ada/shared?replace=true', size, { expectedVersion: '0' })
-    expect((await edit(21)).status).toBe(413) // 80 + 21 > 100, though Bob himself stores nothing
+    const refused = await edit(21)
+    expect(refused.status).toBe(413) // 80 + 21 > 100, though Bob himself stores nothing
+    // Bob is told it was refused, not how much Ada stores in sites he cannot see.
+    const body = (await refused.json()) as Record<string, unknown>
+    expect(body.error).toContain('storage limit')
+    expect('usedBytes' in body || 'limitBytes' in body).toBe(false)
     expect((await edit(20)).status).toBe(200)
     expect(await storageUsedBy(db, 'bob')).toBe(0)
   })

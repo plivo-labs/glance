@@ -3,6 +3,7 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
+import { noteOpenSignup } from '@/lib/openSignup'
 import type { Visibility } from '@/lib/types'
 import { ForkDialog } from './ForkDialog'
 
@@ -51,6 +52,28 @@ describe('ForkDialog', () => {
   test('the visibility picker defaults to the source tier (a fork is never silently widened)', () => {
     renderDialog()
     expect(screen.getByRole('button', { name: /Members/ })).toBeDefined()
+  })
+
+  test('a PUBLIC source is not carried over: the copy starts at the default tier and Fork sends that', async () => {
+    const calls = stubFetch()
+    renderDialog({ ...SITE, visibility: 'public' })
+    expect(screen.getByRole('button', { name: /Team/ })).toBeDefined()
+    clickFork()
+    await waitFor(() => expect(calls.length).toBe(1))
+    expect(calls[0]?.body.visibility).toBe('team')
+  })
+
+  test('on an open sign-up deploy the copy of a public page starts private', async () => {
+    noteOpenSignup({ openSignup: true })
+    try {
+      const calls = stubFetch()
+      renderDialog({ ...SITE, visibility: 'public' })
+      clickFork()
+      await waitFor(() => expect(calls.length).toBe(1))
+      expect(calls[0]?.body.visibility).toBe('private')
+    } finally {
+      noteOpenSignup(null)
+    }
   })
 
   test('Fork POSTs the name, the derived slug and the chosen visibility — then closes', async () => {
