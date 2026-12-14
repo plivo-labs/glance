@@ -10,7 +10,7 @@ const outsider = { email: 'bob@gmail.com' }
 
 describe('PUBLIC_SITES_DOMAIN', () => {
   test('unset, blank or not a plain domain reads as off', () => {
-    for (const v of [undefined, '', '  ', '*', 'example', 'exa mple.com', 'https://example.com', '.com', 'a@b@c.com']) {
+    for (const v of [undefined, '', '  ', '**', '*.com', 'example', 'exa mple.com', 'https://example.com', '.com', 'a@b@c.com']) {
       expect(publicSitesDomain({ PUBLIC_SITES_DOMAIN: v })).toBeNull()
       expect(publicSitesEnabled({ PUBLIC_SITES_DOMAIN: v })).toBe(false)
     }
@@ -35,6 +35,19 @@ describe('PUBLIC_SITES_DOMAIN', () => {
     }
     expect(canPublishPublicly(ON, null)).toBe(false)
     expect(canPublishPublicly(OFF, staff)).toBe(false)
+  })
+})
+
+describe('PUBLIC_SITES_DOMAIN "*"', () => {
+  const ALL = { ALLOWED_HD: '*', PUBLIC_SITES_DOMAIN: ' * ' }
+
+  test('every signed-in account may publish; nobody without an account', () => {
+    expect(publicSitesEnabled(ALL)).toBe(true)
+    expect(canPublishPublicly(ALL, staff)).toBe(true)
+    expect(canPublishPublicly(ALL, outsider)).toBe(true)
+    expect(canPublishPublicly(ALL, null)).toBe(false)
+    expect(writableVisibility(ALL, 'public', outsider)).toBe('public')
+    expect(writableVisibility(ALL, 'public')).toBe('members')
   })
 })
 

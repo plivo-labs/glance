@@ -105,6 +105,13 @@ describe('who can make a page public', () => {
     expect((await meta(s, 'bob/changed')).status).toBe(401)
   })
 
+  test('with "*" every account can, and a signed-out visitor gets the page', async () => {
+    const s = await setup({ PUBLIC_SITES_DOMAIN: '*' })
+    expect((await uploadAs(s, 'bob', 'uploaded', 'public')).status).toBeLessThan(300)
+    expect(await visibilityOf(s.db, 'uploaded')).toBe('public')
+    expect((await meta(s, 'bob/uploaded')).status).toBe(200)
+  })
+
   test('default deploy: nobody can, the value is the legacy one', async () => {
     const s = await setup({})
     expect((await uploadAs(s, 'ada', 'uploaded', 'public')).status).toBeLessThan(300)
