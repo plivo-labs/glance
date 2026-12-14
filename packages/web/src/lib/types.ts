@@ -10,6 +10,12 @@ export interface Me {
   role: 'member' | 'superadmin'
   // True once any Bearer-authenticated CLI call landed an events row — gates the install banner.
   hasUsedCli: boolean
+  // True on a deploy that lets any verified email sign in (ALLOWED_HD "*"). Accounts there are
+  // strangers, so the UI offers no company-wide `team` tier, team feed or people directory.
+  openSignup?: boolean
+  // False on a deploy that switched the AI features off (ENABLE_AI_FEATURES): the UI then offers
+  // no TL;DR summary and no "Ask" on a selection. Absent (an older server) means on.
+  aiEnabled?: boolean
 }
 
 // GET /api/config — public first-run config driving which login options the page offers.
@@ -18,6 +24,12 @@ export interface PublicConfig {
   // Provider label for the generic OIDC button ("Okta"); null when OIDC is not configured.
   oidcName: string | null
   bootstrapAvailable: boolean
+  // True when any verified email may sign in, not just one company's accounts.
+  openSignup?: boolean
+  // Optional links the deploy wants shown under the sign-in buttons; null/absent → not shown.
+  privacyUrl?: string | null
+  termsUrl?: string | null
+  acceptableUseUrl?: string | null
 }
 
 export interface SpaceSummary {

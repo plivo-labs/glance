@@ -1,4 +1,5 @@
 import type { Bindings } from '../types'
+import { aiBinding } from './ai'
 
 // v2: v1's wording leaked into real llama output as preamble ("Here is a concise summary of the
 // untrusted web-page text…") and hedging ("The text appears to be…"). Bumping invalidates every
@@ -10,8 +11,8 @@ export type SummarizeDeps = {
   ai?: Ai
 }
 
-export function summarizeDeps(env: Pick<Bindings, 'AI'>): SummarizeDeps {
-  return { ai: env.AI }
+export function summarizeDeps(env: Pick<Bindings, 'AI' | 'ENABLE_AI_FEATURES'>): SummarizeDeps {
+  return { ai: aiBinding(env) }
 }
 
 export type SummaryResult =

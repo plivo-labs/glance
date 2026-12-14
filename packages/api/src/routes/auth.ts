@@ -7,9 +7,11 @@ import { events, users } from '../db/schema'
 import { bootstrapSuperadminByEmail, createPersonalSpace, superadminStatus, toSessionUser } from '../db/repo'
 import { NEWEST_RELEASE_DATE } from '../whats-new/catalog'
 import { requireAuth } from '../middleware/auth'
+import { isAiEnabled } from '../lib/ai'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
-import { createGoogle, isGoogleEnabled, OAUTH_SCOPES } from '../lib/oauth'
+import { movedSpaces } from '../lib/moved-spaces'
+import { acceptedGoogleEmail, createGoogle, isGoogleEnabled, isOpenSignup, OAUTH_SCOPES } from '../lib/oauth'
 import {
   acceptedOidcEmail,
   createOidc,
@@ -114,7 +116,8 @@ auth.get('/google', async (c) => {
   if (!isGoogleEnabled(c.env)) return c.notFound()
   return beginOauth(c, 'google', (state, codeVerifier) => {
     const url = createGoogle(c.env).createAuthorizationURL(state, codeVerifier, OAUTH_SCOPES)
-    url.searchParams.set('hd', c.env.ALLOWED_HD) // UX hint only; the hd claim is verified server-side
+    // UX hint only; the hd claim is verified server-side. Open signup has no domain to hint.
+    if (!isOpenSignup(c.env)) url.searchParams.set('hd', c.env.ALLOWED_HD)
     return url
   })
 })
@@ -132,11 +135,9 @@ auth.get('/callback', async (c) => {
     return c.redirect('/login?error=exchange')
   }
 
-  // Hard gate: trust the SIGNED hd claim, not the request param.
-  const email = claims.email?.toLowerCase() ?? ''
-  if (claims.hd !== c.env.ALLOWED_HD || !claims.email_verified || !email.endsWith(`@${c.env.ALLOWED_HD}`)) {
-    return c.redirect('/login?error=denied')
-  }
+  // Hard gate: trust the SIGNED claims, not the request param.
+  const email = acceptedGoogleEmail(c.env, claims)
+  if (!email) return c.redirect('/login?error=denied')
 
   const db = c.get('db')
   const user = await signingIn(c, () => findOrCreateIdentity(db, c.env, 'google', claims, email))
@@ -234,7 +235,12 @@ auth.get('/me', requireAuth, async (c) => {
     .from(events)
     .where(and(eq(events.type, 'cli'), eq(events.userId, user.id)))
     .limit(1)
-  return c.json({ ...user, hasUsedCli: used.length > 0 })
+  return c.json({
+    ...user,
+    hasUsedCli: used.length > 0,
+    openSignup: isOpenSignup(c.env),
+    aiEnabled: isAiEnabled(c.env),
+  })
 })
 
 // DEV ONLY: skip Google OAuth for local browser testing. Hard-gated to a localhost
@@ -293,7 +299,13 @@ auth.post('/bootstrap', async (c) => {
   // Session (KV) is confirmed before the run is marked "done"; the flag is set only AFTER a
   // successful mint, so a KV failure mid-way leaves it unset and the (anti-lockout) decision
   // lets a retry recover without re-locking the deploy. Once set, bootstrap is one-shot (410).
-  const user = await bootstrapSuperadminByEmail(db, c.env.SUPERADMIN_EMAIL, null, NEWEST_RELEASE_DATE)
+  const user = await bootstrapSuperadminByEmail(
+    db,
+    c.env.SUPERADMIN_EMAIL,
+    null,
+    NEWEST_RELEASE_DATE,
+    await movedSpaces(c.env),
+  )
   await createSession(c, user)
   await c.env.GLANCE_SESSIONS.put(BOOTSTRAP_COMPLETE_KEY, '1')
   return c.json({ ok: true, user })
@@ -486,7 +498,7 @@ async function findOrCreateIdentity(
     role,
     lastSeenReleaseAt: NEWEST_RELEASE_DATE,
   })
-  await createPersonalSpace(db, id, email)
+  await createPersonalSpace(db, id, email, await movedSpaces(env))
   return { id, email, name: claims.name ?? null, role }
 }
 

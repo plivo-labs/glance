@@ -1,3 +1,4 @@
+import { useOpenSignup } from '@/lib/openSignup'
 import { useRef, useState } from 'react'
 import { useRevalidator } from 'react-router'
 import { ExternalLink, FolderUp, UploadCloud } from 'lucide-react'
@@ -57,7 +58,9 @@ export function DeployCard({ spaces }: { spaces: SpaceSummary[] }) {
 
   const [space, setSpace] = useState(() => defaultSpaceSlug(spaces))
   const [slug, setSlug] = useState('')
-  const [visibility, setVisibility] = useState<Visibility>('team')
+  // Matches the server's default: `team` inside one company, `private` when anyone can sign up.
+  const openSignup = useOpenSignup()
+  const [visibility, setVisibility] = useState<Visibility>(openSignup ? 'private' : 'team')
   const [theme, setTheme] = useState<string | null>(null)
   const [dragActive, setDragActive] = useState(false)
   const [upload, setUpload] = useState<UploadState>({ phase: 'idle' })

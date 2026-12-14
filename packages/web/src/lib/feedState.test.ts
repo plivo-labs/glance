@@ -472,3 +472,19 @@ describe('deriveFeedState — the Starred tab is always present (S10)', () => {
     expect(state.unauthorized).toBe(true)
   })
 })
+
+describe('deriveFeedState — open signup has no team tab', () => {
+  test('a single-company deploy keeps Team activity; an open-signup deploy drops it', () => {
+    const ids = (openSignup?: boolean) =>
+      deriveFeedState(allPending(), { requestedTab: 'sites', openSignup }).tabs.map((t) => t.id)
+    expect(ids()).toContain('team')
+    expect(ids(false)).toContain('team')
+    expect(ids(true)).not.toContain('team')
+    expect(ids(true)).toEqual(['sites', 'starred', 'comments'])
+  })
+
+  test('a ?tab=team deep link falls back to Your sites there', () => {
+    const state = deriveFeedState(allPending(), { requestedTab: 'team', openSignup: true })
+    expect(state.activeTab).toBe('sites')
+  })
+})

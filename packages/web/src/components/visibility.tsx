@@ -1,5 +1,6 @@
 import { Building2, ChevronDown, Lock, type LucideIcon, Users } from 'lucide-react'
 import type { Visibility } from '@/lib/types'
+import { useOpenSignup } from '@/lib/openSignup'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,6 +14,12 @@ import {
 } from '@/components/ui/dropdown-menu'
 
 export const VISIBILITIES: Visibility[] = ['private', 'members', 'team']
+
+/** The tiers a picker offers. An open-signup deploy has no company-wide tier, so `team` is offered
+ *  only when it is already the current value (never as something to switch TO). */
+export function offeredVisibilities(openSignup: boolean, current: Visibility): Visibility[] {
+  return openSignup ? VISIBILITIES.filter((v) => v !== 'team' || v === current) : VISIBILITIES
+}
 
 export const VISIBILITY_META: Record<
   Visibility,
@@ -57,6 +64,7 @@ export function VisibilityMenu({
 }) {
   const m = VISIBILITY_META[value]
   const Icon = m.icon
+  const offered = offeredVisibilities(useOpenSignup(), value)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -85,7 +93,7 @@ export function VisibilityMenu({
         <DropdownMenuLabel>Who can see this</DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup value={value} onValueChange={(v) => onChange(v as Visibility)}>
-          {VISIBILITIES.map((v) => {
+          {offered.map((v) => {
             const meta = VISIBILITY_META[v]
             const I = meta.icon
             return (

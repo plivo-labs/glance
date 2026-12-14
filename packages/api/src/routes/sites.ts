@@ -36,10 +36,12 @@ import { computeSiteInsights } from '../lib/site-insights'
 import { readSessionOrBearer } from '../lib/session'
 import { fetchAccessFacts, isSharedFromFacts, resolveSite, resolveSiteForAccess } from '../lib/site-access'
 import { deliverSlack, type SlackRecipient, slackDepsFromEnv, slackEnabled } from '../lib/slack'
+import { storageAllows } from '../lib/quota'
 import { isValidSlug } from '../lib/slug'
 import { copyObjects, deleteKeys, deleteSiteObjects } from '../lib/storage'
 import { signToken } from '../lib/token'
-import { isVisibility, normalizeVisibility } from '../lib/visibility'
+import { isOpenSignup } from '../lib/oauth'
+import { defaultVisibility, isVisibility, writableVisibility } from '../lib/visibility'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
 import type { AppEnv, SessionUser } from '../types'
 
@@ -172,7 +174,7 @@ sites.post('/', requireAuth, requireControlGrant, async (c) => {
     return c.json({ error: 'spaceSlug and siteSlug are required' }, 400)
   }
   if (!isValidSlug(siteSlug)) return c.json({ error: 'invalid siteSlug' }, 400)
-  const vis = normalizeVisibility(visibility)
+  const vis = writableVisibility(c.env, visibility)
   if (visibility !== undefined && !isVisibility(vis)) {
     return c.json({ error: 'invalid visibility' }, 400)
   }
@@ -202,7 +204,7 @@ sites.post('/', requireAuth, requireControlGrant, async (c) => {
       spaceId: space.id,
       slug: siteSlug,
       title: typeof title === 'string' ? title : null,
-      visibility: isVisibility(vis) ? vis : 'team',
+      visibility: isVisibility(vis) ? vis : defaultVisibility(c.env),
       ownerId: user.id,
     })
   } catch (err) {
@@ -276,6 +278,8 @@ sites.get('/shared', requireAuth, async (c) => {
 // the feed stays live. Visible to any signed-in member (the team tier is already visible team-wide).
 // Capped — this is an at-a-glance activity feed, not a full log.
 sites.get('/team', requireAuth, async (c) => {
+  // No company-wide tier on an open-signup deploy, so there is no team feed to show.
+  if (isOpenSignup(c.env)) return c.json([])
   const user = c.get('user')
   const db = c.get('db')
   const rows = await db
@@ -549,6 +553,8 @@ sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, asy
   const body = (await c.req.json().catch(() => null)) as { mode?: unknown } | null
   const mode = body?.mode
   if (mode !== 'user' && mode !== 'team') return c.json({ error: 'invalid mode' }, 400)
+  // 'team' would open the site to every account on an open-signup deploy; only a per-user grant exists there.
+  if (mode === 'team' && isOpenSignup(c.env)) return c.json({ error: 'invalid mode' }, 400)
   const [row] = await db
     .select({ actorId: notifications.actorId, siteId: sitesTable.id, siteSlug: sitesTable.slug, spaceSlug: spaces.slug })
     .from(notifications)
@@ -695,7 +701,7 @@ sites.patch('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     status?: SQL
   } = {}
   if (visibility !== undefined) {
-    const vis = normalizeVisibility(visibility)
+    const vis = writableVisibility(c.env, visibility)
     if (!isVisibility(vis)) return c.json({ error: 'invalid visibility' }, 400)
     patch.visibility = vis
   }
@@ -815,7 +821,7 @@ sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async
   // Same normalize-then-validate as PATCH, so legacy wire tiers are mapped rather than rejected.
   let wantVisibility: Visibility | undefined
   if (body?.visibility !== undefined) {
-    const vis = normalizeVisibility(body.visibility)
+    const vis = writableVisibility(c.env, body.visibility)
     if (!isVisibility(vis)) return c.json({ error: 'invalid visibility' }, 400)
     wantVisibility = vis
   }
@@ -855,6 +861,15 @@ sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async
     })
     .from(filesTable)
     .where(eq(filesTable.siteId, site.id))
+
+  // A fork is a full copy, so it spends the forker's storage allowance (lib/quota.ts).
+  const quota = await storageAllows(
+    c.env,
+    db,
+    user.id,
+    sourceFiles.reduce((sum, f) => sum + (f.size ?? 0), 0),
+  )
+  if (!quota.ok) return c.json(quota.body, 413)
 
   // Copy the bytes BEFORE any D1 write: a failed/missing object aborts with nothing committed and
   // every copied key reclaimed, so a fork can never exist pointing at absent bytes.

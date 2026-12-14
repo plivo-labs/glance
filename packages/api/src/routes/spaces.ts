@@ -7,6 +7,7 @@ import { checkAccess } from '../lib/access'
 import { batchAll } from '../lib/d1'
 import { siteFeedColumns, toFeedRow } from '../lib/site-feed'
 import { deleteSpaceObjects } from '../lib/storage'
+import { movedSpaces } from '../lib/moved-spaces'
 import { isValidSlug } from '../lib/slug'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
 import type { AppEnv } from '../types'
@@ -37,6 +38,8 @@ spaces.post('/', requireAuth, requireControlGrant, async (c) => {
   const name = typeof body?.name === 'string' ? body.name.trim() : ''
   if (!slug || !name) return c.json({ error: 'slug and name are required' }, 400)
   if (!isValidSlug(slug)) return c.json({ error: 'invalid slug' }, 400)
+  // A slug that belongs to a space which moved away (lib/moved-spaces.ts) is taken for good.
+  if ((await movedSpaces(c.env)).has(slug)) return c.json({ error: 'slug already taken' }, 409)
 
   const existing = await db.select({ id: spacesTable.id }).from(spacesTable).where(eq(spacesTable.slug, slug)).limit(1)
   if (existing.length > 0) return c.json({ error: 'slug already taken' }, 409)

@@ -27,7 +27,7 @@ Set the `vars` block in both configs:
 |---|---|
 | `APP_URL` | `https://glance.your-subdomain.workers.dev` |
 | `CONTENT_URL` | `https://glance-content.your-subdomain.workers.dev` |
-| `ALLOWED_HD` | `yourcompany.com` (Google Workspace domain) |
+| `ALLOWED_HD` | `yourcompany.com` (Google Workspace domain), or `*` to let any account with a verified email sign in |
 | `SUPERADMIN_EMAIL` | `you@yourcompany.com` |
 
 Also update `_headers` `frame-src` and the content worker `frame-ancestors` to the real `CONTENT_URL`.
@@ -124,6 +124,47 @@ A Google sign-in on an email that another Google account already holds (a Worksp
 ```bash
 cd packages/api
 wrangler d1 execute glance-db --remote --command "UPDATE users SET googleId = NULL WHERE email = 'name@yourcompany.com'"
+```
+
+## Open signup (optional)
+
+By default Glance is for one company: only accounts in `ALLOWED_HD` can sign in, and everyone signed in is treated as a colleague. Set `ALLOWED_HD` to `*` to let any account with a verified email sign in instead.
+
+Accounts on an open-signup deploy are strangers to each other, so the "everyone signed in" surfaces are switched off:
+
+- **No `team` visibility.** A new site is `private` unless a tier is named, and `team` (or legacy `public`) is stored as `members`: the site's own space. The CLI sends `team` by default, so a plain `glance deploy` lands as `members` of the target space; in a personal space that is the owner alone.
+- **No team activity feed**, and an access request can only be answered by sharing with the person who asked.
+- **No user directory.** The share and invite pickers list only people the caller already works with (members of their spaces, people their sites are shared with). Anyone else is found by typing their exact email address.
+
+Choose the mode before the first sign-in. Switching an existing single-company deploy to `*` does not rewrite sites already stored as `team`: they stay readable by everyone who can now sign in until their owners change them.
+
+### Settings that usually go with it
+
+All optional `vars`, all off when unset, and usable on any deploy:
+
+| Var | What it does |
+|---|---|
+| `USER_STORAGE_LIMIT_MB` | Caps the site files one account's sites may hold, in megabytes (for example `100`). An upload or fork that would cross it is refused with `413`. A redeploy replaces a site's files, so only the difference counts; an editor's redeploy counts against the site's owner. The per-file (20 MB) and per-deploy (200 files, 100 MB) limits apply regardless. |
+| `ENABLE_AI_FEATURES` | `0` (or `false` / `off`) switches off the AI features: summaries, "Ask" on a selection and voice-comment transcripts. The web app hides the first two; a voice comment still posts, without a transcript. Unset means on. |
+| `PRIVACY_URL`, `TERMS_URL`, `ACCEPTABLE_USE_URL` | Links shown under the sign-in buttons. Each must be an `http(s)` URL. |
+
+### Handing an address over to a new instance
+
+When a company instance moves to a new domain and its old address becomes an open-signup one, links to the company's pages are still out in the world. Two settings on the instance that now answers the old address keep them working:
+
+1. Set `MOVED_SPACES_ORIGIN` to the instance the spaces moved to, for example `https://internal.yourcompany.com`.
+2. Store the moved space slugs as a JSON array under the `moved_spaces` key of the sessions KV namespace:
+
+   ```sh
+   wrangler kv key put moved_spaces '["alice","platform"]' --binding GLANCE_SESSIONS --remote
+   ```
+
+A page request for `/<moved-space>/…` is then redirected (`302`) to the same path and query on that origin, and nobody can take one of those slugs here, so an old link can never land on someone else's page. `/api/*` is never redirected. The list is reread about once a minute, so it can be replaced without a deploy.
+
+Page requests only reach the worker if `run_worker_first` covers them. On the instance that sets `MOVED_SPACES_ORIGIN`, widen it in `wrangler.jsonc`; every page that is not a moved space is passed to the asset layer unchanged:
+
+```jsonc
+"run_worker_first": ["/*", "!/assets/*"]
 ```
 
 ## OIDC sign-in (optional)

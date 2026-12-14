@@ -24,6 +24,16 @@ describe('GET /google guard (creds optional)', () => {
     expect(res.headers.get('location') ?? '').toContain('accounts.google.com')
   })
 
+  test('a single-domain deploy hints its domain to Google; open signup sends no hd hint', async () => {
+    const creds = { GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'secret' }
+    const scoped = await auth.request('/google', { method: 'GET' }, { ...base, ...creds } as AppEnv['Bindings'])
+    expect(new URL(scoped.headers.get('location') ?? '').searchParams.get('hd')).toBe('example.com')
+
+    const open = await auth.request('/google', { method: 'GET' }, { ...base, ...creds, ALLOWED_HD: '*' } as AppEnv['Bindings'])
+    expect(open.status).toBe(302)
+    expect(new URL(open.headers.get('location') ?? '').searchParams.has('hd')).toBe(false)
+  })
+
   test('GET /callback with unset creds → 404 (never constructs Google)', async () => {
     const res = await auth.request('/callback?code=x&state=y', { method: 'GET' }, base)
     expect(res.status).toBe(404)

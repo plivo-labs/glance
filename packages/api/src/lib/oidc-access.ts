@@ -1,9 +1,10 @@
 import { and, eq, inArray, isNotNull } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
-import { createSpaceWithFreeSlug } from '../db/repo'
+import { createSpaceWithFreeSlug, withoutReserved } from '../db/repo'
 import { spaceMembers, spaces, users } from '../db/schema'
 import type { Bindings, SessionUser } from '../types'
 import { batchAll, chunk, D1_MAX_BOUND_PARAMETERS, D1_MAX_IN } from './d1'
+import { movedSpaces } from './moved-spaces'
 import { slugCandidates, slugifyGroup, slugSuffix } from './slug'
 
 /** True when an identity-provider sign-in decides access, so the other sign-in methods must not
@@ -57,9 +58,11 @@ async function syncManagedSpaces(db: DrizzleD1Database, env: Bindings, userId: s
   const existing = found.flat()
   const wanted = new Set(existing.map((s) => s.id))
   const known = new Set(existing.map((s) => s.oidcGroup))
-  for (const [group, name] of names) {
-    if (known.has(group)) continue
-    const id = await createManagedSpace(db, group, name, userId)
+  const missing = [...names].filter(([group]) => !known.has(group))
+  // Read only when a space is about to be created: a sign-in that creates none pays nothing.
+  const reserved = missing.length > 0 ? await movedSpaces(env) : undefined
+  for (const [group, name] of missing) {
+    const id = await createManagedSpace(db, group, name, userId, reserved)
     if (id) wanted.add(id)
   }
 
@@ -93,6 +96,7 @@ async function createManagedSpace(
   group: string,
   name: string,
   userId: string,
+  reserved: ReadonlySet<string> = new Set(),
 ): Promise<string | undefined> {
   const raced = async () =>
     (await db.select({ id: spaces.id }).from(spaces).where(eq(spaces.oidcGroup, group)).limit(1))[0]?.id
@@ -100,7 +104,7 @@ async function createManagedSpace(
   const suffixed = `${base.slice(0, 32).replace(/-+$/, '')}-${slugSuffix(group)}`
   const id = await createSpaceWithFreeSlug(
     db,
-    [...slugCandidates(base), suffixed],
+    withoutReserved([...slugCandidates(base), suffixed], reserved),
     { name, type: 'group', createdBy: userId, oidcGroup: group },
     { raced, skipOnExhausted: true },
   )

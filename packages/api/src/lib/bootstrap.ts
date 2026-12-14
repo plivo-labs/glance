@@ -71,6 +71,24 @@ export interface PublicConfigInput {
   oidcName: string | null
   hasSuperadmin: boolean
   bootstrapTokenSet: boolean
+  /** Whether any verified email may sign in (lib/oauth isOpenSignup). */
+  openSignup?: boolean
+  /** Raw PRIVACY_URL / TERMS_URL / ACCEPTABLE_USE_URL; anything but an http(s) URL is dropped. */
+  privacyUrl?: string
+  termsUrl?: string
+  acceptableUseUrl?: string
+}
+
+/** `raw` when it is an absolute http(s) URL, else null: these land in an `href` on the login page. */
+export function httpUrlOrNull(raw: string | undefined): string | null {
+  const value = raw?.trim()
+  if (!value) return null
+  try {
+    const { protocol } = new URL(value)
+    return protocol === 'https:' || protocol === 'http:' ? value : null
+  } catch {
+    return null
+  }
 }
 
 /** Public first-run config. Bootstrap is offered only while a token is set and no
@@ -80,10 +98,18 @@ export function buildPublicConfig(input: PublicConfigInput): {
   googleEnabled: boolean
   oidcName: string | null
   bootstrapAvailable: boolean
+  openSignup: boolean
+  privacyUrl: string | null
+  termsUrl: string | null
+  acceptableUseUrl: string | null
 } {
   return {
     googleEnabled: input.googleEnabled,
     oidcName: input.oidcName,
     bootstrapAvailable: input.bootstrapTokenSet && !input.hasSuperadmin,
+    openSignup: input.openSignup === true,
+    privacyUrl: httpUrlOrNull(input.privacyUrl),
+    termsUrl: httpUrlOrNull(input.termsUrl),
+    acceptableUseUrl: httpUrlOrNull(input.acceptableUseUrl),
   }
 }

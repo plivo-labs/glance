@@ -7,9 +7,10 @@ import { canReplace } from '../lib/access'
 import { fireAndForget } from '../lib/events'
 import { isLapsed, parseExpiry } from '../lib/expiry'
 import { capTitle, extractHtmlMeta, NO_META, pickEntry } from '../lib/extract'
+import { storageAllows } from '../lib/quota'
 import { isValidSlug } from '../lib/slug'
 import { deleteKeys, MAX_FILE_BYTES, sanitizePath } from '../lib/storage'
-import { isVisibility, normalizeVisibility } from '../lib/visibility'
+import { defaultVisibility, isVisibility, writableVisibility } from '../lib/visibility'
 import { isTheme, normalizeTheme } from '../themes/registry'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
 import type { AppEnv } from '../types'
@@ -54,11 +55,11 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
 
   const form = await c.req.formData()
   const rawVisibility = form.get('visibility')
-  // Whether the caller explicitly sent a visibility field. CREATE defaults it to 'team'; REPLACE
+  // Whether the caller explicitly sent a visibility field. CREATE defaults it (`defaultVisibility`); REPLACE
   // only touches sites.visibility when it was explicitly provided (else replace keeps the existing
   // tier), so the two cases must stay distinguishable — `|| 'team'` alone can't tell them apart.
   const hasVisibility = typeof rawVisibility === 'string' && rawVisibility !== ''
-  const visibility = normalizeVisibility(rawVisibility || 'team')
+  const visibility = writableVisibility(c.env, rawVisibility || defaultVisibility(c.env))
   // Optional design theme, mirroring visibility's create/replace split: CREATE applies it (absent →
   // default); REPLACE only touches sites.theme when the field was explicitly sent, so an agent's
   // plain redeploy never strips a theme picked in the UI. 'default'/'none'/'' explicitly CLEARS it
@@ -208,6 +209,17 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     oldKeys = existingFileRows.map((r) => r.storageKey)
   }
 
+  // Per-account storage cap (lib/quota.ts), before any R2 write. Counted against the site's OWNER;
+  // the site being replaced is left out because this upload swaps its bytes for the new ones.
+  const quota = await storageAllows(
+    c.env,
+    db,
+    existing?.ownerId ?? user.id,
+    items.reduce((sum, { file }) => sum + file.size, 0),
+    existing?.id,
+  )
+  if (!quota.ok) return c.json(quota.body, 413)
+
   // Plan every object under a fresh prefix. Build the rows first so the R2 keys are known BEFORE
   // any write — an over-long key is rejected up front (R2 caps keys at 1024 bytes) rather than
   // after sibling objects are already committed and orphaned.
@@ -299,7 +311,7 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
           slug: siteSlug,
           title: title ?? derivedTitle,
           description,
-          visibility: isVisibility(visibility) ? visibility : 'team',
+          visibility: isVisibility(visibility) ? visibility : defaultVisibility(c.env),
           theme,
           expiresAt,
           ownerId: user.id,

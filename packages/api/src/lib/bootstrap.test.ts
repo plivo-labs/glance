@@ -90,7 +90,37 @@ describe('bootstrapDecision (pure)', () => {
   })
 })
 
+// The login-page extras a deploy that sets none of them reports.
+const NO_EXTRAS = {
+  openSignup: false,
+  privacyUrl: null,
+  termsUrl: null,
+  acceptableUseUrl: null,
+}
+
 describe('buildPublicConfig (pure)', () => {
+  test('login-page extras: links pass through only as http(s) URLs, and open signup is reported', () => {
+    const base = { googleEnabled: true, oidcName: null, hasSuperadmin: true, bootstrapTokenSet: false }
+    expect(
+      buildPublicConfig({
+        ...base,
+        openSignup: true,
+        privacyUrl: ' https://example.com/privacy ',
+        termsUrl: 'https://example.com/terms',
+        acceptableUseUrl: 'https://example.com/aup',
+      }),
+    ).toMatchObject({
+      openSignup: true,
+      privacyUrl: 'https://example.com/privacy',
+      termsUrl: 'https://example.com/terms',
+      acceptableUseUrl: 'https://example.com/aup',
+    })
+    // These end up in an href, so a scheme that can run script (or plain junk) is dropped.
+    expect(
+      buildPublicConfig({ ...base, privacyUrl: 'javascript:alert(1)', termsUrl: 'not a url', acceptableUseUrl: '' }),
+    ).toMatchObject(NO_EXTRAS)
+  })
+
   test('config-shape: bootstrapAvailable iff token set AND no superadmin; googleEnabled + oidcName passthrough', () => {
     expect(
       buildPublicConfig({ googleEnabled: true, oidcName: null, hasSuperadmin: false, bootstrapTokenSet: true }),
@@ -98,6 +128,7 @@ describe('buildPublicConfig (pure)', () => {
       googleEnabled: true,
       oidcName: null,
       bootstrapAvailable: true,
+      ...NO_EXTRAS,
     })
     expect(
       buildPublicConfig({ googleEnabled: false, oidcName: 'Okta', hasSuperadmin: true, bootstrapTokenSet: true }),
@@ -105,6 +136,7 @@ describe('buildPublicConfig (pure)', () => {
       googleEnabled: false,
       oidcName: 'Okta',
       bootstrapAvailable: false,
+      ...NO_EXTRAS,
     })
     expect(
       buildPublicConfig({ googleEnabled: false, oidcName: null, hasSuperadmin: false, bootstrapTokenSet: false }),
@@ -112,6 +144,7 @@ describe('buildPublicConfig (pure)', () => {
       googleEnabled: false,
       oidcName: null,
       bootstrapAvailable: false,
+      ...NO_EXTRAS,
     })
   })
 

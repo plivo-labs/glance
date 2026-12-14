@@ -80,7 +80,10 @@ const contentOf = <T>(slot: FeedSlot<T>): TabContent<T> => {
   }
 }
 
-export function deriveFeedState(slots: FeedSlots, view: { requestedTab: TabId }): FeedState {
+export function deriveFeedState(
+  slots: FeedSlots,
+  view: { requestedTab: TabId; openSignup?: boolean },
+): FeedState {
   const groupSpaces =
     slots.spaces.status === 'resolved' ? slots.spaces.data.filter((s) => s.type === 'group') : null
 
@@ -112,7 +115,8 @@ export function deriveFeedState(slots: FeedSlots, view: { requestedTab: TabId })
     ...(groupSpaces !== null && groupSpaces.length > 0
       ? [{ id: 'spaces', label: 'Your spaces', count: groupSpaces.length, rows: groupSpaces } as const]
       : []),
-    { id: 'team', label: 'Team activity', count: null, content: contentOf(slots.team) },
+    // No company-wide tier on an open-signup deploy, so no team feed to show a tab for.
+    ...(view.openSignup ? [] : [{ id: 'team', label: 'Team activity', count: null, content: contentOf(slots.team) } as const]),
     { id: 'comments', label: 'Comments', count: null, content: contentOf(slots.comments) },
   ]
 

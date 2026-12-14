@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Check, Plus, Search, Share2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -208,6 +208,9 @@ export function ShareDialog({
   )
 }
 
+/** A complete-looking address: something@domain.tld. Gates the exact-email lookup below. */
+export const looksLikeEmail = (s: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)
+
 // Searchable directory list of PickerRows — the shared core of the share and invite dialogs.
 // Owns its query state, so it resets naturally with the dialog content that hosts it (Radix
 // remounts content on every open). `trailing` renders per-row extras (e.g. the RolePicker).
@@ -224,9 +227,32 @@ export function PeoplePicker({
 }) {
   const [q, setQ] = useState('')
   const needle = q.trim().toLowerCase()
+  // People found by exact email this session. On an open-signup deploy the directory lists only
+  // people you already work with, so anyone else is reached by typing their full address; found
+  // rows stay listed after the query changes so a ticked person never vanishes from view.
+  const [found, setFound] = useState<UserLite[]>([])
+  const all = [...users, ...found.filter((f) => !users.some((u) => u.id === f.id))]
+  const known = all.some((u) => u.email.toLowerCase() === needle)
+  useEffect(() => {
+    if (known || !looksLikeEmail(needle)) return
+    let stale = false
+    // Debounced: one request for the address the user settled on, not one per keystroke.
+    const timer = setTimeout(() => {
+      api
+        .get<UserLite[]>(`/api/users?email=${encodeURIComponent(needle)}`)
+        .then((hits) => {
+          if (!stale && hits.length > 0) setFound((prev) => [...prev, ...hits.filter((h) => !prev.some((p) => p.id === h.id))])
+        })
+        .catch(() => {}) // a failed lookup just leaves the list as it was
+    }, 300)
+    return () => {
+      stale = true
+      clearTimeout(timer)
+    }
+  }, [needle, known])
   const shown = needle
-    ? users.filter((u) => u.email.toLowerCase().includes(needle) || (u.name ?? '').toLowerCase().includes(needle))
-    : users
+    ? all.filter((u) => u.email.toLowerCase().includes(needle) || (u.name ?? '').toLowerCase().includes(needle))
+    : all
   return (
     <div className="space-y-1.5">
       <div className="relative">
@@ -235,7 +261,9 @@ export function PeoplePicker({
       </div>
       <div className="max-h-56 space-y-0.5 overflow-y-auto">
         {shown.length === 0 ? (
-          <p className="px-2 py-6 text-center text-sm text-muted-foreground">No people found.</p>
+          <p className="px-2 py-6 text-center text-sm text-muted-foreground">
+            {needle ? 'No people found. Type a full email address to find someone.' : 'No people yet. Type a full email address to find someone.'}
+          </p>
         ) : (
           shown.map((u) => (
             <div key={u.id} className="flex items-center gap-2">

@@ -5,6 +5,8 @@ import { Button } from './components/ui/button'
 import { api, ApiError } from './lib/api'
 import { skipSearchOnlyRevalidation } from './lib/nav'
 import { accessRequests, EMPTY_NOTIFICATIONS, type RootData, notifications } from './lib/notifications'
+import { noteAiFeatures } from './lib/aiFeatures'
+import { noteOpenSignup } from './lib/openSignup'
 import type { Me } from './lib/types'
 import { EMPTY_WHATS_NEW, whatsNew } from './lib/whatsNew'
 
@@ -21,6 +23,8 @@ async function rootLoader(): Promise<RootData> {
     if (err instanceof ApiError && err.status === 401) user = null
     else throw err
   }
+  noteOpenSignup(user)
+  noteAiFeatures(user)
   const list = user ? notifications.list().catch(() => EMPTY_NOTIFICATIONS) : Promise.resolve(EMPTY_NOTIFICATIONS)
   const news = user ? whatsNew.list().catch(() => EMPTY_WHATS_NEW) : Promise.resolve(EMPTY_WHATS_NEW)
   return { user, notifications: list, whatsNew: news }

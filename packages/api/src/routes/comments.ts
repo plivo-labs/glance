@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import type { BatchItem, BatchResponse } from 'drizzle-orm/batch'
+import { aiBinding } from '../lib/ai'
 import { type ElementAnchor, type StoredTextContext, normalizeText, parseElementAnchor, parseTextContext } from '../lib/anchor'
 import {
   addComment,
@@ -418,7 +419,7 @@ async function ingestVoiceComment(
   // Transcription (a Workers-AI round trip) and the R2 put both need only `bytes` and neither
   // depends on the other — run them together so the AI latency doesn't stack on the upload latency.
   const [transcript] = await Promise.all([
-    transcribeVoice(c.env.AI, bytes),
+    transcribeVoice(aiBinding(c.env), bytes),
     c.env.GLANCE_FILES.put(audioKey, bytes, { httpMetadata: { contentType: EXT_MIME[ext] } }),
   ])
   // Best-effort transcript is the stored body so the CLI/agent review loop reads it as text. The

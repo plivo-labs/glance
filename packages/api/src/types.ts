@@ -92,6 +92,20 @@ export interface Bindings {
   SUPERADMIN_EMAIL: string
   // Optional maintenance switch: "1" → writes and login return 503 + Retry-After (see index.ts).
   WRITE_FREEZE?: string
+  // Optional: "0" / "false" / "off" switches the AI features off (summaries, ask, voice
+  // transcripts) even where the AI binding exists. Unset → on. See lib/ai.ts.
+  ENABLE_AI_FEATURES?: string
+  // Optional per-account cap, in megabytes, on the site files one user's sites may hold. Unset →
+  // no cap. See lib/quota.ts.
+  USER_STORAGE_LIMIT_MB?: string
+  // Optional: the origin that spaces which used to live on this address moved to. With it set,
+  // the slugs listed under the `moved_spaces` KV key redirect there and cannot be taken here.
+  // See lib/moved-spaces.ts.
+  MOVED_SPACES_ORIGIN?: string
+  // Optional links shown on the login page. Each must be an http(s) URL; unset → not shown.
+  PRIVACY_URL?: string
+  TERMS_URL?: string
+  ACCEPTABLE_USE_URL?: string
 }
 
 /** The minimal user identity stored in KV and attached to the request context. */

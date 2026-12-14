@@ -8,7 +8,8 @@ import { cachedStats } from './lib/stats'
 import { GLANCE_DB_JS } from './glancedb/bundle'
 import { buildPublicConfig } from './lib/bootstrap'
 import { INSTALL_SH } from './install-script'
-import { isGoogleEnabled } from './lib/oauth'
+import { movedSpaces, movedSpacesOrigin, movedSpaceTarget } from './lib/moved-spaces'
+import { isGoogleEnabled, isOpenSignup } from './lib/oauth'
 import { isOidcEnabled, oidcProviderName } from './lib/oidc'
 import { trackCliUsage } from './middleware/analytics'
 import { requireSameOrigin } from './middleware/auth'
@@ -38,6 +39,28 @@ import type { AppEnv, Bindings } from './types'
 // the asset layer, which serves index.html for unknown paths (SPA client routing).
 const app = new Hono<AppEnv>()
 app.onError(onError)
+
+// Page requests. By default the asset layer answers these and the worker never sees them
+// (`run_worker_first` is `/api/*` only), so this is a pass-through. A deploy that redirects moved
+// spaces (lib/moved-spaces.ts) widens `run_worker_first` so they arrive here: a request for
+// `/<moved-space>/…` is sent to the same path on the other instance, and everything else is
+// handed to the asset layer exactly as it would have been served. Registered first, so neither
+// answer picks up the API's headers below (the SPA's own come from its `_headers` file).
+app.use('*', async (c, next) => {
+  const { pathname } = new URL(c.req.url)
+  if (pathname === '/api' || pathname.startsWith('/api/') || !c.env.ASSETS) return next()
+  const origin = movedSpacesOrigin(c.env)
+  if (origin && (c.req.method === 'GET' || c.req.method === 'HEAD')) {
+    // A failed list read must not take the whole site down with it: serve the page instead.
+    const slugs = await movedSpaces(c.env).catch(() => null)
+    const target = slugs && movedSpaceTarget(origin, slugs, new URL(c.req.url))
+    if (target) {
+      c.header('cache-control', 'no-store')
+      return c.redirect(target, 302)
+    }
+  }
+  return c.env.ASSETS.fetch(c.req.raw)
+})
 
 // CSP is built per-request so frame-src can reference the content origin (env-specific).
 // 'unsafe-inline' is needed only for React inline style attributes; scripts stay 'self'.
@@ -119,6 +142,10 @@ app.get('/api/config', async (c) =>
       oidcName: isOidcEnabled(c.env) ? oidcProviderName(c.env) : null,
       hasSuperadmin: await superadminExists(c.get('db')),
       bootstrapTokenSet: Boolean(c.env.BOOTSTRAP_TOKEN),
+      openSignup: isOpenSignup(c.env),
+      privacyUrl: c.env.PRIVACY_URL,
+      termsUrl: c.env.TERMS_URL,
+      acceptableUseUrl: c.env.ACCEPTABLE_USE_URL,
     }),
   ),
 )

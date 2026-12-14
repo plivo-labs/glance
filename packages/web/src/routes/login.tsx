@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { type LoaderFunctionArgs, redirect, useLoaderData, useSearchParams } from 'react-router'
 import { api, ApiError } from '../lib/api'
+import { accessNote, legalLinks, loginFeatures } from '../lib/loginCopy'
 import { safeNext } from '../lib/nav'
 import type { Me, PublicConfig } from '../lib/types'
 import { CopyButton } from '@/components/CopyButton'
@@ -29,25 +30,6 @@ const BOOTSTRAP_ERRORS: Record<number, string> = {
   410: 'This deployment already has an admin — setup is closed.',
   429: 'Too many attempts. Wait a bit and try again.',
 }
-
-const FEATURES = [
-  {
-    label: 'SSO for your domain',
-    detail: 'Sign in with your work account — no new account, no shared password.',
-  },
-  {
-    label: 'Drag-drop or CLI',
-    detail: 'Drop a folder in the browser or run glance deploy. Same upload, same URL.',
-  },
-  {
-    label: 'private · members · team',
-    detail: 'Three visibility levels per site — from just you to everyone in your org.',
-  },
-  {
-    label: '$0/month on Cloudflare',
-    detail: 'Workers, R2, D1 and KV at the edge. No servers to patch, global by default.',
-  },
-]
 
 // The real getting-started flow: install → login → deploy. `host` is this deployment's own
 // origin so the demo mirrors what the visitor will actually see, not a placeholder domain.
@@ -79,14 +61,17 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export function Component() {
-  const { googleEnabled, oidcName, bootstrapAvailable } = useLoaderData() as PublicConfig
+  const config = useLoaderData() as PublicConfig
+  const { googleEnabled, oidcName, bootstrapAvailable } = config
+  const openSignup = config.openSignup === true
+  const legal = legalLinks(config)
   const [params] = useSearchParams()
   const [busy, setBusy] = useState(false)
   const error = params.get('error')
   const next = params.get('next')
   const oidcEnabled = oidcName !== null
   // With both providers on, neither one's name is the whole story.
-  const providers = [googleEnabled ? 'Google Workspace' : null, oidcName].filter(Boolean)
+  const providers = [googleEnabled ? 'Google Workspace' : null, oidcName].filter((p): p is string => Boolean(p))
   const provider = providers.length === 1 ? providers[0] : providers.length > 1 ? 'work' : null
   const hasAnyMethod = googleEnabled || oidcEnabled || bootstrapAvailable || import.meta.env.DEV
   const signIn = (provider: 'google' | 'oidc') => {
@@ -160,7 +145,7 @@ export function Component() {
               className="pl-reveal mt-10 grid gap-px overflow-hidden rounded border bg-border sm:grid-cols-2"
               style={{ animationDelay: '380ms' }}
             >
-              {FEATURES.map((f, i) => (
+              {loginFeatures(openSignup).map((f, i) => (
                 <li key={f.label} className="flex flex-col gap-1.5 bg-background p-4">
                   <span className="text-kicker text-foreground/70 tabular-nums">
                     [{String(i + 1).padStart(2, '0')}]
@@ -253,9 +238,27 @@ export function Component() {
                 </p>
               )}
 
-              <p className="mt-4 text-center text-muted-foreground text-xs">
-                {provider ? `Approved ${provider} accounts only · sessions expire after 24h` : 'Sessions expire after 24h'}
-              </p>
+              <p className="mt-4 text-center text-muted-foreground text-xs">{accessNote(provider, openSignup)}</p>
+
+              {legal.length > 0 && (
+                <p className="mt-2 text-center text-muted-foreground text-xs">
+                  By signing in you agree to the{' '}
+                  {legal.map((link, i) => (
+                    <span key={link.label}>
+                      {i > 0 && (i === legal.length - 1 ? ' and ' : ', ')}
+                      <a
+                        href={link.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline underline-offset-2 transition-colors hover:text-foreground"
+                      >
+                        {link.label}
+                      </a>
+                    </span>
+                  ))}
+                  {legal.length > 1 ? ' policies.' : ' policy.'}
+                </p>
+              )}
             </div>
           </div>
         </main>

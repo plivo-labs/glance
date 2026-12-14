@@ -80,13 +80,26 @@ export function isUniqueConstraintError(err: unknown): boolean {
  * caller (findOrCreateUser / bootstrapSuperadminByEmail), which has already inserted the user row,
  * never strands a user with no personal space.
  */
-export async function createPersonalSpace(db: DrizzleD1Database, userId: string, email: string): Promise<void> {
+export async function createPersonalSpace(
+  db: DrizzleD1Database,
+  userId: string,
+  email: string,
+  // Slugs nobody may take on this deploy (lib/moved-spaces.ts); the walk simply steps past them.
+  reserved: ReadonlySet<string> = NO_RESERVED,
+): Promise<void> {
   const base = slugifyHandle(email)
-  await createSpaceWithFreeSlug(db, slugCandidates(base), {
+  await createSpaceWithFreeSlug(db, withoutReserved(slugCandidates(base), reserved), {
     name: email.split('@')[0] ?? base,
     type: 'personal',
     createdBy: userId,
   })
+}
+
+const NO_RESERVED: ReadonlySet<string> = new Set()
+
+/** `candidates` minus the reserved slugs, in order. */
+export function withoutReserved(candidates: string[], reserved: ReadonlySet<string>): string[] {
+  return reserved.size === 0 ? candidates : candidates.filter((slug) => !reserved.has(slug))
 }
 
 /**
@@ -134,6 +147,7 @@ export async function bootstrapSuperadminByEmail(
   // reached repo module never pulls whats-new/catalog into the content worker's bundle — the auth
   // path supplies NEWEST_RELEASE_DATE; default null keeps an existing promotion / tests catalog-free.
   lastSeenReleaseAt: string | null = null,
+  reserved: ReadonlySet<string> = NO_RESERVED,
 ): Promise<SessionUser> {
   const email = rawEmail.toLowerCase()
   const existing = (await db.select().from(users).where(eq(users.email, email)).limit(1))[0]
@@ -149,7 +163,7 @@ export async function bootstrapSuperadminByEmail(
   // Caught-up default (watermark = newest, supplied by the auth path) so a freshly bootstrapped
   // superadmin isn't greeted by a backlog of "unread" release notes. Mirrors findOrCreateUser.
   await db.insert(users).values({ id, email, name, googleId: null, role: 'superadmin', lastSeenReleaseAt })
-  await createPersonalSpace(db, id, email)
+  await createPersonalSpace(db, id, email, reserved)
   return { id, email, name, role: 'superadmin' }
 }
 

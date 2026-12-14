@@ -64,6 +64,7 @@ import {
 import { skipSearchOnlyRevalidation } from '@/lib/nav'
 import { notificationHref } from '@/lib/mentions'
 import type { RootData } from '@/lib/notifications'
+import { useOpenSignup } from '@/lib/openSignup'
 import { timeAgo } from '@/lib/time'
 import type { CommentFeedItem, SiteSummary, SpaceSummary, TeamUpload } from '@/lib/types'
 
@@ -188,13 +189,14 @@ export function Component() {
   // on fallback, so a ?tab=shared deep link activates once the Shared tab pops in (#38: an active
   // Shared tab emptied away falls back to Your sites the same way). Memoized so `tabs` and every
   // `rows` array keep their identity across unrelated re-renders (SortableTable's sort memo).
+  const openSignup = useOpenSignup()
   const state = useMemo(
     () =>
       deriveFeedState(
         { sites, starred, shared, spaces, team, comments },
-        { requestedTab: tabFromParam(searchParams.get('tab')) },
+        { requestedTab: tabFromParam(searchParams.get('tab')), openSignup },
       ),
-    [sites, starred, shared, spaces, team, comments, searchParams],
+    [sites, starred, shared, spaces, team, comments, searchParams, openSignup],
   )
   const setTab = useSetTabParam(state.staleTab)
 
