@@ -4,9 +4,11 @@ import {
   contentCspSource,
   contentOrigin,
   perSiteOrigins,
+  hostBoundScope,
   servesSite,
   sharedContentOrigin,
   siteLabel,
+  tokenScope,
 } from './content-origin'
 
 const ONE = { CONTENT_URL: 'https://content.example.com' }
@@ -53,6 +55,23 @@ describe('per-site origins', () => {
     expect(siteLabel('static')).not.toBe('static')
     expect(siteLabel('site')).not.toBe(siteLabel('x-73697465'))
     expect(siteLabel('a_b')).not.toBe(siteLabel('ab'))
+  })
+
+  test('a base the app itself lives under is not taken as a wildcard', () => {
+    for (const app of ['https://glance.pages.example.com', 'https://pages.example.com', 'https://a.b.pages.example.com']) {
+      expect(perSiteOrigins({ ...EACH, APP_URL: app })).toBe(false)
+    }
+    for (const app of ['https://glance.example.com', 'https://notpages.example.com', 'https://pages.example.com.evil.net']) {
+      expect(perSiteOrigins({ ...EACH, APP_URL: app })).toBe(true)
+    }
+    expect(perSiteOrigins({ CONTENT_URL: 'http://*.localhost:8788', APP_URL: 'http://localhost:8787' })).toBe(true)
+  })
+
+  test('a token is signed for the site on its own host, and only there', () => {
+    expect(tokenScope(ONE, 'sp', 'site', A)).toBe('sp/site')
+    expect(tokenScope(EACH, 'sp', 'site', A)).toBe(`sp/site@${A}`)
+    expect(hostBoundScope(`https://${A}.pages.example.com/_t/x/sp/site/`, 'sp', 'site')).toBe(tokenScope(EACH, 'sp', 'site', A))
+    expect(hostBoundScope(`https://${B}.pages.example.com/_t/x/sp/site/`, 'sp', 'site')).not.toBe(tokenScope(EACH, 'sp', 'site', A))
   })
 
   test('a site is served on its own host only', () => {

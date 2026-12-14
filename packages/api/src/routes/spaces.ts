@@ -152,7 +152,7 @@ spaces.get('/:slug/sites', requireAuth, async (c) => {
   // any signed-in account, but it is not LISTED here to one with no other tie to it, or a space's
   // address (a guessable handle) would be an index of everything its owner published.
   const linkOnly = (s: (typeof rows)[number]) =>
-    s.visibility === 'public' && isOpenSignup(c.env) && !isMember && s.ownerId !== user.id && !shared.has(s.id)
+    (s.visibility === 'public' || s.visibility === 'team') && isOpenSignup(c.env) && !isMember && s.ownerId !== user.id && !shared.has(s.id)
   const visible = rows.filter((s) => checkAccess(s, user, isMember, shared.has(s.id)).ok && !linkOnly(s))
   return c.json(
     visible.map((s) => ({

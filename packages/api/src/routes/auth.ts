@@ -537,7 +537,12 @@ async function findOrCreateIdentity(
       .where(and(eq(users.id, existing.id), or(isNull(subjectColumn), eq(subjectColumn, subject))))
       .returning({ id: users.id })
     if (updated.length === 0) throw new SignInRefused('link')
-    return { ...toSessionUser({ ...existing, name }), ...mailboxMark(env, provider, claims, email) }
+    // The proof is about the address the provider vouches for TODAY. The row keeps the address it
+    // was created with, and that is the one publishing rights are read from, so the mark is given
+    // only when the two are the same: an identity whose address has since changed proves nothing
+    // about the old one.
+    const sameAddress = email === existing.email.toLowerCase()
+    return { ...toSessionUser({ ...existing, name }), ...(sameAddress ? mailboxMark(env, provider, claims, email) : {}) }
   }
 
   await assertOpenForSignup(db, env)

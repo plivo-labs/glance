@@ -18,7 +18,7 @@ import { THEME_CSS, THEMES_VERSION } from './themes/css'
 import { THEME_FONTS } from './themes/fonts'
 import { verifyToken } from './lib/token'
 import { ANONYMOUS_VIEWER, publicSitesEnabled } from './lib/public-sites'
-import { servesSite } from './lib/content-origin'
+import { hostBoundScope, perSiteOrigins, servesSite, sharedContentOrigin } from './lib/content-origin'
 import type { Bindings } from './types'
 
 // Re-exported so cache-key consumers (tests) keep a single import site next to the route.
@@ -123,6 +123,8 @@ app.get('/_glance/og/:space/:site{[a-z0-9-]+\\.png}', async (c) => {
   const siteSlug = c.req.param('site').replace(/\.png$/, '')
   const verified = await verifyOgSig(c.env.CONTENT_TOKEN_SECRET, spaceSlug, siteSlug, c.req.query('sig') ?? '')
   if (!verified) return notFound(c)
+  // With per-site origins the card belongs to no site's host; it is served on the shared one only.
+  if (perSiteOrigins(c.env) && new URL(c.req.url).origin.toLowerCase() !== sharedContentOrigin(c.env)) return notFound(c)
 
   const site = await resolveSite(getDb(c), spaceSlug, siteSlug)
   // A signed URL outlives the site it was minted for — deleted or archived sites stop serving.
@@ -142,7 +144,13 @@ app.get('/_glance/og/:space/:site{[a-z0-9-]+\\.png}', async (c) => {
 // or tightened visibility blocks serving immediately — not just at the next mint.
 app.get('/_t/:token/:space/:site/*', async (c) => {
   const { token, space, site } = c.req.param()
-  const userId = await verifyToken(c.env.CONTENT_TOKEN_SECRET, `${space}/${site}`, token)
+  // A token is signed either for the site alone (one shared content origin) or for the site ON ONE
+  // HOST (per-site origins, lib/content-origin.ts). The second kind verifies only against the host
+  // this request came in on, so it is useless on any other site's origin even if this worker was
+  // never told about the wildcard.
+  const userId =
+    (await verifyToken(c.env.CONTENT_TOKEN_SECRET, `${space}/${site}`, token)) ??
+    (await verifyToken(c.env.CONTENT_TOKEN_SECRET, hostBoundScope(c.req.url, space, site), token))
   if (!userId) return c.text('Invalid or expired link', 403)
   if (userId !== ANONYMOUS_VIEWER) return serve(c, space, site, restOf(c.req.url, 4), userId)
   // A signed-out visitor's token (minted only for a public site, only where the deploy has that
@@ -306,7 +314,8 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
       'content-security-policy': markdownCsp(frameAncestors, nonce, themeHref !== null),
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
-      ...(nonce ? { 'cache-control': 'no-store' } : {}),
+      // A visitor's copy must not outlive the page being public in any cache on the way.
+      ...(nonce ? { 'cache-control': 'no-store' } : anonymous ? { 'cache-control': 'private, no-cache' } : {}),
     })
     return transformServedHtml(res, selfOrigin, themeHref)
   }

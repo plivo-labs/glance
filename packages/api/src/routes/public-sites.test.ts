@@ -476,6 +476,13 @@ describe('content worker', () => {
       expect((await at(host)).status).toBe(404)
       expect((await at(host, s.owner)).status).toBe(404)
     }
+    // A content worker that was never given CONTENT_URL still holds the line, because the API
+    // signs the token for the site's own host: on any other host the token does not verify.
+    const bound = async (host: string) =>
+      s.app.request(`https://${host}/_t/${await mintToken(ANONYMOUS_VIEWER, `sp/site@${siteLabel(s.siteId)}`)}/sp/site/index.html`, {}, s.env)
+    expect((await bound(`${siteLabel(s.siteId)}.pages.example.com`)).status).toBe(200)
+    expect((await bound(`${siteLabel(other)}.pages.example.com`)).status).toBe(403)
+    expect((await bound('static.pages.example.com')).status).toBe(403)
     // Without the setting the host is not looked at.
     expect((await s.app.request(`https://whatever.example.net/_t/${await mintToken(ANONYMOUS_VIEWER, 'sp/site')}/sp/site/index.html`, {}, s.env)).status).toBe(200)
   })
@@ -490,6 +497,10 @@ describe('content worker', () => {
     expect((await urlOf('one')).origin).toBe(`https://${siteLabel(one)}.pages.example.com`)
     expect((await urlOf('two')).origin).toBe(`https://${siteLabel(two)}.pages.example.com`)
     expect((await urlOf('one', 'ada')).origin).toBe(`https://${siteLabel(one)}.pages.example.com`)
+    // The token in that address is signed for the host too, not for the site alone.
+    const token = (await urlOf('one')).pathname.split('/')[2]
+    expect(await verifyToken(s.env.CONTENT_TOKEN_SECRET, 'ada/one', token)).toBeNull()
+    expect(await verifyToken(s.env.CONTENT_TOKEN_SECRET, `ada/one@${siteLabel(one)}`, token)).toBe(ANONYMOUS_VIEWER)
     // Default deploy: the one shared origin, as before.
     expect((await (await meta(s, 'ada/one')).json() as { contentUrl: string }).contentUrl.startsWith(`${s.env.CONTENT_URL}/_t/`)).toBe(true)
   })
@@ -502,6 +513,11 @@ describe('content worker', () => {
     const viewer = await seedUser(s.db)
     const signedIn = await s.app.request(`/_t/${await mintToken(viewer, 'sp/site')}/sp/site/index.html`, {}, s.envWithTierOff)
     expect(signedIn.status).toBe(200)
+  })
+
+  test('a visitor copy of a rendered markdown page is not left in caches', async () => {
+    const s = await page('public')
+    expect((await s.get('notes.md')).headers.get('cache-control')).toBe('private, no-cache')
   })
 
   test('a visitor gets no folder listing, only files asked for by name', async () => {

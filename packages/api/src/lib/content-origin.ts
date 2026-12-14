@@ -11,13 +11,29 @@ import { envText } from './env'
 // label in CONTENT_URL ("https://*.pages.example.com"). The `*` becomes a label derived from
 // the site's id, the content worker (which needs the same CONTENT_URL) refuses a site asked for
 // on any other host, and the browser's same-origin policy then does the separating.
-type OriginEnv = { CONTENT_URL?: unknown }
+//
+// The base must be a name of its own. If the app's host sat under it ("*.example.com" with the app
+// on glance.example.com), every site would be a sibling of the app and the CORS and CSP rules
+// below would cover the app's own origin, so such a value is not read as a wildcard at all: the
+// deploy then has no working content address, which is loud, instead of a quiet overlap.
+type OriginEnv = { CONTENT_URL?: unknown; APP_URL?: unknown }
 
 const WILDCARD = /^(https?:\/\/)\*\.([a-z0-9.-]+(?::\d+)?)\/?$/i
 
 function wildcard(env: OriginEnv): { scheme: string; base: string } | null {
   const m = WILDCARD.exec(envText(env.CONTENT_URL).trim())
-  return m ? { scheme: m[1].toLowerCase(), base: m[2].toLowerCase() } : null
+  if (!m) return null
+  const base = m[2].toLowerCase()
+  const baseHost = base.replace(/:\d+$/, '')
+  let appHost = ''
+  try {
+    appHost = new URL(envText(env.APP_URL)).hostname.toLowerCase()
+  } catch {
+    // No usable APP_URL to compare with; the configured value stands.
+  }
+  // (localhost is every local run's app host and content base at once, on different ports.)
+  if (baseHost !== 'localhost' && appHost !== '' && (appHost === baseHost || appHost.endsWith(`.${baseHost}`))) return null
+  return { scheme: m[1].toLowerCase(), base }
 }
 
 /** True when the deploy serves each site from its own origin. */
@@ -50,6 +66,20 @@ export function contentOrigin(env: OriginEnv, siteId: string): string {
 export function sharedContentOrigin(env: OriginEnv): string {
   const w = wildcard(env)
   return w ? `${w.scheme}${SHARED_LABEL}.${w.base}` : trimmed(env)
+}
+
+/** What a content token is signed for. With per-site origins the site's host label is part of it,
+ *  so the token itself says which host it is good on: the content worker checks that from the
+ *  request (hostBoundScope) whether or not it was given CONTENT_URL. */
+export function tokenScope(env: OriginEnv, spaceSlug: string, siteSlug: string, siteId: string): string {
+  const plain = `${spaceSlug}/${siteSlug}`
+  return perSiteOrigins(env) ? `${plain}@${siteLabel(siteId)}` : plain
+}
+
+/** The host-bound scope a token must have been signed for to be used on this request's host. */
+export function hostBoundScope(requestUrl: string, spaceSlug: string, siteSlug: string): string {
+  const label = new URL(requestUrl).hostname.toLowerCase().split('.')[0]
+  return `${spaceSlug}/${siteSlug}@${label}`
 }
 
 /** Content worker: may this request's host serve this site? Always yes without per-site origins. */

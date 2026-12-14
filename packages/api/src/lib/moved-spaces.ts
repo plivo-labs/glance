@@ -84,7 +84,8 @@ function parseSlugs(raw: string | null): ReadonlySet<string> {
     throw new MovedSpacesUnavailable('the list is not valid JSON')
   }
   if (!Array.isArray(stored)) throw new MovedSpacesUnavailable('the list is not a JSON array')
-  return new Set(stored.filter((s): s is string => typeof s === 'string' && s !== ''))
+  // Slugs are lowercase everywhere else, so an entry typed with a capital still reserves its name.
+  return new Set(stored.filter((s): s is string => typeof s === 'string').map((s) => s.trim().toLowerCase()).filter((s) => s !== ''))
 }
 
 /** Where a request for `url` should go when its first path segment is a moved space: the same

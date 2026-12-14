@@ -182,6 +182,12 @@ describe('moved spaces: the names stay taken', () => {
     expect((await signIn('ada@corp.io', 'corp.io')).mailboxProven).toBe(true)
     expect((await signIn('eve@gmail.com')).mailboxProven).toBe(true)
     expect('mailboxProven' in (await signIn('mallory@other.io'))).toBe(false)
+    // The same Google identity comes back under a gmail.com address. The account keeps the address
+    // it was created with, and gmail.com proves nothing about that one.
+    await findOrCreateUser(db, env, { sub: 'g-moved', email: 'x@corp.io', email_verified: true } as never, 'x@corp.io')
+    const back = await findOrCreateUser(db, env, { sub: 'g-moved', email: 'x@gmail.com', email_verified: true } as never, 'x@gmail.com')
+    expect(back.email).toBe('x@corp.io')
+    expect('mailboxProven' in back).toBe(false)
     // A single-domain deploy never sets it: nothing there reads it.
     const company = await findOrCreateUser(makeDb(), { ...env, ALLOWED_HD: 'corp.io' }, { sub: 'c', email: 'c@corp.io', email_verified: true, hd: 'corp.io' } as never, 'c@corp.io')
     expect('mailboxProven' in company).toBe(false)

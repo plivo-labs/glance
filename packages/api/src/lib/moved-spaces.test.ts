@@ -50,6 +50,12 @@ describe('movedSpaces', () => {
     }
   })
 
+  test('entries are matched like slugs: trimmed and lowercase', async () => {
+    const kv = makeKv()
+    await kv.put(MOVED_SPACES_KEY, '["Alice"," platform ", 7, ""]')
+    expect([...(await movedSpaces(env(kv, ELSEWHERE)))].sort()).toEqual(['alice', 'platform'])
+  })
+
   test('a caller handing out a slug reads past the remembered copy', async () => {
     const kv = makeKv()
     const e = env(kv, ELSEWHERE)

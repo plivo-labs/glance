@@ -41,7 +41,7 @@ import { isValidSlug } from '../lib/slug'
 import { copyObjects, deleteKeys, deleteSiteObjects } from '../lib/storage'
 import { signToken } from '../lib/token'
 import { isOpenSignup } from '../lib/oauth'
-import { contentOrigin } from '../lib/content-origin'
+import { contentOrigin, tokenScope } from '../lib/content-origin'
 import { ANONYMOUS_VIEWER, publicSitesEnabled } from '../lib/public-sites'
 import { defaultVisibility, isVisibility, writableVisibility } from '../lib/visibility'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
@@ -440,7 +440,7 @@ sites.get('/:spaceSlug/:siteSlug', async (c) => {
       contentUrl: `${contentOrigin(c.env, site.id)}/_t/${await signToken(
         c.env.CONTENT_TOKEN_SECRET,
         ANONYMOUS_VIEWER,
-        `${spaceSlug}/${siteSlug}`,
+        tokenScope(c.env, spaceSlug, siteSlug, site.id),
         CONTENT_TOKEN_TTL,
       )}/${spaceSlug}/${siteSlug}/`,
       indexPath: resolveIndexPath(paths.map((f) => f.path)),
@@ -459,7 +459,7 @@ sites.get('/:spaceSlug/:siteSlug', async (c) => {
   const contentUrl = `${contentOrigin(c.env, site.id)}/_t/${await signToken(
     c.env.CONTENT_TOKEN_SECRET,
     user.id,
-    `${spaceSlug}/${siteSlug}`,
+    tokenScope(c.env, spaceSlug, siteSlug, site.id),
     CONTENT_TOKEN_TTL,
   )}/${spaceSlug}/${siteSlug}/`
 
