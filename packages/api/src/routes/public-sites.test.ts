@@ -19,7 +19,8 @@ import { upload } from './upload'
 // which never set it answers exactly as before.
 
 const DOMAIN = 'example.com'
-const OPEN = { ALLOWED_HD: '*' }
+// An open sign-up deploy takes content only with one content origin per site.
+const OPEN = { ALLOWED_HD: '*', CONTENT_URL: 'https://*.pages.example.com' }
 
 async function setup(vars: Record<string, unknown> = { PUBLIC_SITES_DOMAIN: DOMAIN }) {
   const ctx = makeRouteApp()
@@ -166,7 +167,7 @@ describe('a signed-out visitor', () => {
     expect(body.files).toBeUndefined()
     expect(body.contentVersion).toBeUndefined()
     const token = String(body.contentUrl).match(/\/_t\/([^/]+)\/ada\/doc\/$/)?.[1]
-    expect(await verifyToken(s.env.CONTENT_TOKEN_SECRET, 'ada/doc', token)).toBe(ANONYMOUS_VIEWER)
+    expect(await verifyToken(s.env.CONTENT_TOKEN_SECRET, `ada/doc@${siteLabel(id)}`, token)).toBe(ANONYMOUS_VIEWER)
   })
 
   test.each(['private', 'members', 'team'] as const)('is asked to sign in for a %s page', async (tier) => {
@@ -244,13 +245,13 @@ describe('a signed-out visitor', () => {
 describe('a signed-in viewer of a public page', () => {
   test('opens it like any page they can reach, with their own token', async () => {
     const s = await setup()
-    await seedPage(s, 'ada', 'doc', 'public')
+    const docId = await seedPage(s, 'ada', 'doc', 'public')
     const res = await meta(s, 'ada/doc', 'bob')
     expect(res.status).toBe(200)
     const body = (await res.json()) as Record<string, unknown>
     expect(body.anonymous).toBeUndefined()
     const token = String(body.contentUrl).match(/\/_t\/([^/]+)\//)?.[1]
-    expect(await verifyToken(s.env.CONTENT_TOKEN_SECRET, 'ada/doc', token)).toBe('bob')
+    expect(await verifyToken(s.env.CONTENT_TOKEN_SECRET, `ada/doc@${siteLabel(docId)}`, token)).toBe('bob')
   })
 })
 
@@ -487,6 +488,32 @@ describe('content worker', () => {
     expect((await s.app.request(`https://whatever.example.net/_t/${await mintToken(ANONYMOUS_VIEWER, 'sp/site')}/sp/site/index.html`, {}, s.env)).status).toBe(200)
   })
 
+  test('open sign-up on the shared content origin takes no content: upload and fork are refused', async () => {
+    const s = await setup()
+    const sharedOrigin = { ...s.env, CONTENT_URL: 'https://content.example.com' } as AppEnv['Bindings']
+    await seedPage(s, 'ada', 'src', 'public')
+    const fd = () => {
+      const f = new FormData()
+      f.append('files', new File(['<h1>hi</h1>'], 'index.html', { type: 'text/html' }))
+      return f
+    }
+    const up = (env: AppEnv['Bindings']) =>
+      s.app.request('/api/upload/bob/fresh-page', { method: 'POST', headers: { Authorization: 'Bearer tok-bob', Origin: APP_URL }, body: fd() }, env)
+    const fork = (env: AppEnv['Bindings']) =>
+      s.app.request('/api/sites/ada/src/fork', { method: 'POST', headers: auth('bob'), body: '{}' }, env)
+    const refusedUpload = await up(sharedOrigin)
+    expect(refusedUpload.status).toBe(503)
+    expect(((await refusedUpload.json()) as { error: string }).error).toContain('one content origin per site')
+    expect((await fork(sharedOrigin)).status).toBe(503)
+    expect(await visibilityOf(s.db, 'fresh-page')).toBeUndefined()
+    // The same deploy with per-site origins takes both.
+    expect((await up(s.env)).status).toBe(200)
+    expect((await fork(s.env)).status).toBe(200)
+    // A single-company deploy keeps publishing on the shared origin, as it always has.
+    const company = { ...sharedOrigin, ALLOWED_HD: DOMAIN } as AppEnv['Bindings']
+    expect((await s.app.request('/api/upload/ada/co-page', { method: 'POST', headers: { Authorization: 'Bearer tok-ada', Origin: APP_URL }, body: fd() }, company)).status).toBe(200)
+  })
+
   test('per-site origins: the API hands each site an address on its own host', async () => {
     const s = await setup()
     const env = { ...s.env, CONTENT_URL: 'https://*.pages.example.com' } as AppEnv['Bindings']
@@ -501,8 +528,10 @@ describe('content worker', () => {
     const token = (await urlOf('one')).pathname.split('/')[2]
     expect(await verifyToken(s.env.CONTENT_TOKEN_SECRET, 'ada/one', token)).toBeNull()
     expect(await verifyToken(s.env.CONTENT_TOKEN_SECRET, `ada/one@${siteLabel(one)}`, token)).toBe(ANONYMOUS_VIEWER)
-    // Default deploy: the one shared origin, as before.
-    expect((await (await meta(s, 'ada/one')).json() as { contentUrl: string }).contentUrl.startsWith(`${s.env.CONTENT_URL}/_t/`)).toBe(true)
+    // A single-company deploy without the setting: the one shared origin, as before.
+    const company = { ...s.env, ALLOWED_HD: DOMAIN, CONTENT_URL: 'https://content.example.com' } as AppEnv['Bindings']
+    const shared = (await (await s.app.request('/api/sites/ada/one', {}, company)).json()) as { contentUrl: string }
+    expect(shared.contentUrl.startsWith('https://content.example.com/_t/')).toBe(true)
   })
 
   test('turning the tier off stops a visitor link that was already handed out', async () => {

@@ -13,7 +13,8 @@ import { users } from './users'
 // "everyone signed in") is ever stored. Each case runs against BOTH kinds of deploy so the
 // single-company behaviour is pinned next to the open one.
 
-const OPEN = { ALLOWED_HD: '*' }
+// An open sign-up deploy takes content only with one content origin per site.
+const OPEN = { ALLOWED_HD: '*', CONTENT_URL: 'https://*.pages.example.com' }
 const COMPANY = { ALLOWED_HD: 'example.com' }
 
 async function setup(hd: { ALLOWED_HD: string }) {

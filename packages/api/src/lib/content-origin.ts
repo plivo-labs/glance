@@ -107,3 +107,13 @@ export function allowedContentOrigin(env: OriginEnv, requestOrigin: string | und
 export function contentCspSource(env: OriginEnv): string {
   return trimmed(env)
 }
+
+/** What an upload or fork is refused with on an open sign-up deploy that still has the one shared
+ *  content origin. There, accounts are strangers, and a stranger's page on the shared origin could
+ *  reach other authors' pages in the same browser. So that deployment mode does not take content
+ *  at all until each site has its own origin: the mitigation is required, not recommended. A
+ *  single-company deploy is not affected. Null when publishing may go ahead. */
+export function publishingBlocked(env: OriginEnv & { ALLOWED_HD?: unknown }): string | null {
+  if (envText(env.ALLOWED_HD).trim() !== '*' || perSiteOrigins(env)) return null
+  return 'publishing is off on this deploy: open sign-up needs one content origin per site (CONTENT_URL="https://*.your-domain", see DEPLOY.md)'
+}

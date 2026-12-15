@@ -41,7 +41,7 @@ import { isValidSlug } from '../lib/slug'
 import { copyObjects, deleteKeys, deleteSiteObjects } from '../lib/storage'
 import { signToken } from '../lib/token'
 import { isOpenSignup } from '../lib/oauth'
-import { contentOrigin, tokenScope } from '../lib/content-origin'
+import { contentOrigin, publishingBlocked, tokenScope } from '../lib/content-origin'
 import { ANONYMOUS_VIEWER, publicSitesEnabled } from '../lib/public-sites'
 import { defaultVisibility, isVisibility, writableVisibility } from '../lib/visibility'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
@@ -865,6 +865,9 @@ async function freeForkSlug(db: DrizzleD1Database, spaceId: string, base: string
 // no shares, no comments, version 0. Read access is the whole gate — if you can open it, you can
 // fork it (you could already download the bytes and redeploy them by hand).
 sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async (c) => {
+  // A fork puts content under the caller's name, so it is publishing like an upload is.
+  const blocked = publishingBlocked(c.env)
+  if (blocked) return c.json({ error: blocked }, 503)
   const user = c.get('user')
   const db = c.get('db')
   const { spaceSlug, siteSlug } = c.req.param()

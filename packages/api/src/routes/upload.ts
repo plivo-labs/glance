@@ -1,3 +1,4 @@
+import { publishingBlocked } from '../lib/content-origin'
 import { and, eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { NewFileRow } from '../db/schema'
@@ -40,6 +41,9 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     const { success } = await c.env.UPLOAD_LIMITER.limit({ key: ip })
     if (!success) return c.json({ error: 'rate limited' }, 429)
   }
+
+  const blocked = publishingBlocked(c.env)
+  if (blocked) return c.json({ error: blocked }, 503)
 
   const user = c.get('user')
   const db = c.get('db')

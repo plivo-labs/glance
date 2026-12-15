@@ -15,7 +15,7 @@ const bytes = (n: number) => 'x'.repeat(n)
 async function setup(limit?: string) {
   const ctx = makeRouteApp()
   ctx.app.route('/api/upload', upload)
-  const env = { ...ctx.env, ALLOWED_HD: '*', USER_STORAGE_LIMIT_MB: limit } as AppEnv['Bindings']
+  const env = { ...ctx.env, ALLOWED_HD: '*', CONTENT_URL: 'https://*.pages.example.com', USER_STORAGE_LIMIT_MB: limit } as AppEnv['Bindings']
   for (const id of ['ada', 'bob']) {
     await mintUser(ctx.db, ctx.kv, id, { email: `${id}@gmail.com` })
     await seedSpace(ctx.db, { id, slug: id, type: 'personal', createdBy: id })
