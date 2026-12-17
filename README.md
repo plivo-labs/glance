@@ -8,11 +8,19 @@ Works with Claude Code, Cursor, Codex, Cline, Aider, or anything else that can r
   <img src="https://github.com/plivo-labs/glance/releases/download/assets-readme/glance-demo-v3.gif" alt="Glance demo: an agent runs glance deploy and gets a URL, a reviewer highlights a number on the page and comments, a Slack DM notifies the author, the agent reads the thread with glance comments and redeploys, and the thread is resolved" width="900">
 </p>
 
-```
-  agent builds  →  glance deploy  →  URL
-       ↑                               ↓
-  reads comments, fixes  ←  you comment in the browser
-```
+## How it looks
+
+Your sites, starred pages, spaces and comments in one dashboard:
+
+<p align="center"><img src="docs/screenshots/dashboard.png" alt="The Glance dashboard: a list of sites with their address and visibility, and tabs for starred pages, spaces, team activity and comments" width="900"></p>
+
+Review a page like a document. Select text, comment, reply, resolve:
+
+<p align="center"><img src="docs/screenshots/review-comments.png" alt="A deployed report open in Glance with the comments panel beside it, showing two threads anchored to text on the page" width="900"></p>
+
+A page can also be public, so anyone with the link can read it without signing in (optional, off by default):
+
+<p align="center"><img src="docs/screenshots/public-page.png" alt="A public page seen by a signed-out visitor: the page, a Public label and a Sign in button" width="900"></p>
 
 ## Self-host
 
@@ -26,7 +34,7 @@ scripts/setup.sh
 
 `setup.sh` creates the resources, deploys the app, and prints your URL plus a **bootstrap token**. Open the printed `/login` page and paste the token into **Complete setup** to become the first admin. You can run the script again safely.
 
-Using more than one Cloudflare account? Run `export CLOUDFLARE_ACCOUNT_ID=<id>` first. For manual setup or Google SSO, see [DEPLOY.md](DEPLOY.md).
+For manual setup, Google sign-in, several Cloudflare accounts and every optional setting, see [DEPLOY.md](DEPLOY.md).
 
 ## Use it
 
@@ -37,25 +45,22 @@ glance deploy ./my-report                             # file or folder → live 
 glance comments <space/slug>                          # read review comments
 ```
 
-On Windows, install from PowerShell with `irm https://<your-instance>/api/install.ps1 | iex` (the `curl ... | sh` line also works in Git Bash, but puts `glance` on PATH for Git Bash shells only).
+On Windows, install from PowerShell with `irm https://<your-instance>/api/install.ps1 | iex`. The `curl ... | sh` line also works in Git Bash, but puts `glance` on PATH for Git Bash shells only.
 
-Run `glance` with no arguments to see every command.
-
-The install script also adds the agent skill for Claude Code. For other agents, run:
-
-```bash
-npx skills add plivo-labs/glance
-```
+Run `glance` with no arguments to see every command. The install script adds the agent skill for Claude Code; for other agents, run `npx skills add plivo-labs/glance`.
 
 **CI:** create an API key at `/settings/keys` and set `GLANCE_TOKEN=glk_...`. For the HTTP API, see [packages/api/API.md](packages/api/API.md).
 
 ## Features
 
-- **Visibility:** each site is `private`, `members`, or `team`. Every link requires a login; nothing is public.
-- **Audio:** audio files play in a built-in player. You can record audio or leave voice comments in the browser. Voice comments are transcribed, so agents read them as text.
-- **Slack** (optional): get comment notifications as Slack DMs, and Glance links show as preview cards in Slack. See [DEPLOY.md](DEPLOY.md).
-- **Download:** the download icon (or ⌘⇧S, Ctrl+Shift+S) saves a page as a PDF, Markdown or plain text. PDF uses the browser's print dialog unless you enable Cloudflare Browser Rendering for one-click PDFs; see [DEPLOY.md](DEPLOY.md).
-- **`glance.db`** (experimental, opt-in): a small JSON document store your pages can use directly from the browser. See [SHARED_BACKEND.md](SHARED_BACKEND.md).
+- **Review comments:** comment on any text, reply and resolve in the browser. The agent reads the threads with `glance comments` and answers with `glance reply`.
+- **Visibility:** each site is `private`, `members` (its space) or `team` (everyone signed in). By default every link needs a login.
+- **Public pages and open sign-up** (optional): let people publish pages that open without a login, or let anyone with a verified email sign in instead of one company. See [DEPLOY.md](DEPLOY.md).
+- **Spaces:** a shared address for a group. Its members publish there and see each other's sites.
+- **Audio:** audio files play in a built-in player, and voice comments are transcribed so agents read them as text.
+- **Slack** (optional): comment notifications as DMs, and preview cards for Glance links.
+- **Download:** save a page as PDF, Markdown or plain text.
+- **`glance.db`** (experimental, opt-in): a small JSON document store your pages can use from the browser. See [SHARED_BACKEND.md](SHARED_BACKEND.md).
 
 ## Security
 
