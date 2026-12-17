@@ -15,6 +15,8 @@ build/
 .dev.vars.*
 !.dev.vars.example
 worker-configuration.d.ts
+# written by the deploy-second CI job (scripts/overlay-config.ts)
+wrangler.second*.jsonc
 
 # drizzle local db artifacts
 *.sqlite
