@@ -252,6 +252,49 @@ Every request with such a token gets the same group sync as a browser sign-in, s
 
 `.github/workflows/deploy.yml` deploys both workers + runs the D1 migrate on push to `main`. The only repo secret needed is `CLOUDFLARE_API_TOKEN` (scopes: Workers Scripts, D1, KV, R2). Worker secrets are set once via `wrangler secret put` and persist across deploys.
 
+### Deploying a second instance from CI
+
+One repository can deploy the same code to a second, separate instance: for example an open sign-up instance next to a company one. The `deploy-second` job in the same workflow does it, and is skipped until you set it up.
+
+1. Create the second instance's resources once (workers, D1 database, R2 bucket, KV namespace, worker secrets), under names of their own.
+2. Set two repo Actions variables. Each is a JSON object laid over the committed config: an object merges key by key, any other value (including a list of bindings) replaces the committed one, and `null` removes a key.
+
+   `SECOND_WRANGLER_OVERLAY` (over `packages/api/wrangler.jsonc`):
+
+   ```json
+   {
+     "name": "glance-open",
+     "account_id": "<account id>",
+     "vars": {
+       "APP_URL": "https://open.yourdomain.com",
+       "CONTENT_URL": "https://*.pages.yourdomain.com",
+       "ALLOWED_HD": "*",
+       "SUPERADMIN_EMAIL": "you@yourcompany.com",
+       "USER_STORAGE_LIMIT_MB": "20"
+     },
+     "d1_databases": [{ "binding": "GLANCE_DB", "database_name": "glance-open-db", "database_id": "<id>", "migrations_dir": "drizzle" }],
+     "r2_buckets": [{ "binding": "GLANCE_FILES", "bucket_name": "glance-open-files" }],
+     "kv_namespaces": [{ "binding": "GLANCE_SESSIONS", "id": "<id>" }]
+   }
+   ```
+
+   `SECOND_WRANGLER_CONTENT_OVERLAY` (over `packages/api/wrangler.content.jsonc`):
+
+   ```json
+   {
+     "name": "glance-open-content",
+     "account_id": "<account id>",
+     "vars": { "APP_URL": "https://open.yourdomain.com", "CONTENT_URL": "https://*.pages.yourdomain.com" },
+     "routes": [{ "pattern": "*.pages.yourdomain.com/*", "zone_name": "yourdomain.com" }],
+     "d1_databases": [{ "binding": "GLANCE_DB", "database_name": "glance-open-db", "database_id": "<id>", "migrations_dir": "drizzle" }],
+     "r2_buckets": [{ "binding": "GLANCE_FILES", "bucket_name": "glance-open-files" }]
+   }
+   ```
+
+3. Merge to `main`, or run the Deploy workflow by hand.
+
+Every setting of the second instance lives in its overlay, so changing one (a storage limit, say) is: edit the variable, run the workflow. Give the rate limiters their own `namespace_id`s in the overlay's `ratelimits` if both instances are in one Cloudflare account, or they share counters. The job refuses an overlay that keeps the first instance's worker name, database, bucket or KV namespace. Repo variables are not secret and their values appear in the deploy log, like the first job's.
+
 ### Maintenance write freeze
 
 For a maintenance window (e.g. a database migration), set repo Actions variable `WRITE_FREEZE` to `1` and run the Deploy workflow manually (Actions → Deploy → Run workflow). The main worker then answers every `/api/*` write, and login, with `503` + `Retry-After: 300`; reads keep working. Best-effort writers are not frozen and fail without user impact if the database rejects them: page-view and CLI-usage events, API-key last-used timestamps, and the daily retention cron. Set it back to `0` (or delete it) and run the workflow again to lift the freeze.

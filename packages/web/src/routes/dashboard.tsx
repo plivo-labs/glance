@@ -241,8 +241,8 @@ export function Component() {
 function ToolbarSection({ spaces }: { spaces: FeedSlot<SpaceSummary[]> }) {
   if (spaces.status === 'pending') return <ToolbarSkeleton />
   if (spaces.status === 'rejected') {
-    // Keep the New menu alive on a failed feed — with the Spaces tab now conditional, it's the
-    // page's only create-space affordance. The deploy pickers degrade inside their own dialogs.
+    // Keep the New menu alive on a failed feed (the Spaces tab shows its own contained error
+    // then). The deploy pickers degrade inside their own dialogs.
     return (
       <div className="space-y-2">
         <DashboardToolbar spaces={[]} />
@@ -294,12 +294,16 @@ function TabBody({ tab }: { tab: DashboardTab }) {
           }
         </TabPanel>
       )
-    // Shared and Spaces exist only resolved-with-rows (feedState), so they render rows directly —
-    // no loading/error states to handle. New space lives in the top New menu.
+    // Shared exists only resolved-with-rows (feedState), so it renders rows directly — no
+    // loading/error states to handle.
     case 'shared':
       return <FeedSitesTable sites={tab.rows} />
     case 'spaces':
-      return <SpacesTable spaces={tab.rows} />
+      return (
+        <TabPanel content={tab.content} what="your spaces">
+          {(spaces) => (spaces.length === 0 ? <NoSpaces /> : <SpacesTable spaces={spaces} />)}
+        </TabPanel>
+      )
     case 'team':
       return (
         <TabPanel content={tab.content} what="team activity">
@@ -676,6 +680,29 @@ function SpacesTable({ spaces }: { spaces: SpaceSummary[] }) {
       getRowKey={(s) => s.id}
       initialSort={{ key: 'name', dir: 'asc' }}
     />
+  )
+}
+
+// The Spaces tab before the first group space: say what a space is for and offer the same
+// create-space dialog the New menu opens (?new=space).
+function NoSpaces() {
+  const [, setSearchParams] = useSearchParams()
+  return (
+    <EmptyState
+      icon={Users}
+      title="No spaces yet"
+      description="A space is a shared address for a group: its members publish there and see each other's sites."
+    >
+      <Button
+        variant="outline"
+        onClick={() =>
+          setSearchParams((prev) => withParams(prev, (next) => next.set('new', 'space')), { replace: true })
+        }
+      >
+        <Plus />
+        Create space
+      </Button>
+    </EmptyState>
   )
 }
 
