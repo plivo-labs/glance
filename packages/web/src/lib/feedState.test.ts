@@ -74,14 +74,15 @@ const commentSlotStates: FeedSlot<CommentFeedItem[]>[] = [
 
 describe('deriveFeedState', () => {
   // T10.1 — mine resolved, everything else still pending: Your sites is renderable with rows
-  // immediately; Shared and Spaces are ABSENT (not skeleton tabs) until their feeds prove rows.
-  test('T10.1 sites resolve first: Your sites has rows, Shared/Spaces absent, rest loading', () => {
+  // immediately; Shared is ABSENT (not a skeleton tab) until its feed proves rows.
+  test('T10.1 sites resolve first: Your sites has rows, Shared absent, rest loading', () => {
     const mine = [site('a'), site('b')]
     const state = deriveFeedState({ ...allPending(), sites: resolved(mine) }, onSites)
 
     expect(state.tabs).toEqual([
       { id: 'sites', label: 'Your sites', count: 2, content: { kind: 'rows', rows: mine } },
       { id: 'starred', label: 'Starred', count: null, content: { kind: 'loading' } },
+      { id: 'spaces', label: 'Your spaces', count: null, content: { kind: 'loading' } },
       { id: 'team', label: 'Team activity', count: null, content: { kind: 'loading' } },
       { id: 'comments', label: 'Comments', count: null, content: { kind: 'loading' } },
     ])
@@ -99,6 +100,7 @@ describe('deriveFeedState', () => {
       { id: 'sites', label: 'Your sites', count: null, content: { kind: 'loading' } },
       { id: 'starred', label: 'Starred', count: null, content: { kind: 'loading' } },
       { id: 'shared', label: 'Shared with me', count: 3, rows: theirs },
+      { id: 'spaces', label: 'Your spaces', count: null, content: { kind: 'loading' } },
       { id: 'team', label: 'Team activity', count: null, content: { kind: 'loading' } },
       { id: 'comments', label: 'Comments', count: null, content: { kind: 'loading' } },
     ])
@@ -106,7 +108,7 @@ describe('deriveFeedState', () => {
 
   test('T10.2 shared resolves empty: tab stays absent', () => {
     const state = deriveFeedState({ ...allPending(), shared: resolved([]) }, onSites)
-    expect(state.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'team', 'comments'])
+    expect(state.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'spaces', 'team', 'comments'])
   })
 
   // T10.3 — one failed feed degrades only its own tab; the rest render from their own slots.
@@ -128,7 +130,7 @@ describe('deriveFeedState', () => {
       { id: 'sites', label: 'Your sites', count: 1, content: { kind: 'rows', rows: mine } },
       { id: 'starred', label: 'Starred', count: null, content: { kind: 'loading' } },
       { id: 'shared', label: 'Shared with me', count: 1, rows: [site('s')] },
-      { id: 'spaces', label: 'Your spaces', count: 1, rows: [space('g', 'group')] },
+      { id: 'spaces', label: 'Your spaces', count: 1, content: { kind: 'rows', rows: [space('g', 'group')] } },
       { id: 'team', label: 'Team activity', count: null, content: { kind: 'error', message: 'D1 exploded' } },
       { id: 'comments', label: 'Comments', count: null, content: { kind: 'loading' } },
     ])
@@ -149,41 +151,41 @@ describe('deriveFeedState', () => {
     // A non-401 shared failure means we cannot prove it has rows — the tab stays absent.
     const broken = deriveFeedState({ ...allPending(), shared: rejected(new ApiError(500, 'boom')) }, onSites)
     expect(broken.unauthorized).toBe(false)
-    expect(broken.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'team', 'comments'])
+    expect(broken.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'spaces', 'team', 'comments'])
   })
 
-  // T10.4 — the Spaces tab mirrors Shared: it exists only once its feed resolves with at least
-  // one GROUP space. The personal space never earns the tab; a pending or failed feed keeps it
-  // absent (the toolbar, rendering off the same slot, surfaces a spaces-feed failure).
-  test('T10.4 spaces tab exists only when the feed resolves with group spaces', () => {
-    const absent = (slot: FeedSlot<SpaceSummary[]>) =>
-      deriveFeedState({ ...allPending(), spaces: slot }, onSites).tabs.map((t) => t.id)
+  // T10.4 — the Spaces tab is UNCONDITIONAL, like Starred: its empty state is where someone
+  // learns spaces exist and creates the first one. It lists GROUP spaces only (the personal space
+  // is "Your sites"); a pending feed is a skeleton and a failed one a contained error, in the tab.
+  test('T10.4 spaces tab is always present and lists only group spaces', () => {
+    const tab = (slot: FeedSlot<SpaceSummary[]>) =>
+      deriveFeedState({ ...allPending(), spaces: slot }, onSites).tabs.find((t) => t.id === 'spaces')
 
-    expect(absent(pending)).toEqual(['sites', 'starred', 'team', 'comments'])
-    expect(absent(rejected(new Error('boom')))).toEqual(['sites', 'starred', 'team', 'comments'])
-    expect(absent(resolved([]))).toEqual(['sites', 'starred', 'team', 'comments'])
-    expect(absent(resolved([space('personal', 'personal')]))).toEqual(['sites', 'starred', 'team', 'comments'])
+    expect(tab(pending)).toEqual({ id: 'spaces', label: 'Your spaces', count: null, content: { kind: 'loading' } })
+    expect(tab(rejected(new Error('boom')))).toEqual({
+      id: 'spaces',
+      label: 'Your spaces',
+      count: null,
+      content: { kind: 'error', message: 'boom' },
+    })
+    const empty = { id: 'spaces', label: 'Your spaces', count: 0, content: { kind: 'rows', rows: [] } }
+    expect(tab(resolved([]))).toEqual(empty)
+    expect(tab(resolved([space('personal', 'personal')]))).toEqual(empty)
 
-    // Group spaces present → tab pops in, counting and listing ONLY the group spaces.
     const groups = [space('g1', 'group'), space('g2', 'group')]
-    const state = deriveFeedState(
-      { ...allPending(), spaces: resolved([space('personal', 'personal'), ...groups]) },
-      onSites,
-    )
-    expect(state.tabs.find((t) => t.id === 'spaces')).toEqual({
+    expect(tab(resolved([space('personal', 'personal'), ...groups]))).toEqual({
       id: 'spaces',
       label: 'Your spaces',
       count: 2,
-      rows: groups,
+      content: { kind: 'rows', rows: groups },
     })
   })
 
-  test('T10.4 requested Spaces without a spaces tab falls back to Your sites', () => {
+  test('T10.4 requested Spaces is active in every state of its feed', () => {
     const view = { requestedTab: 'spaces' } as const
-    expect(deriveFeedState(allPending(), view).activeTab).toBe('sites')
-    // The URL keeps ?tab=spaces, so once the feed proves group spaces the tab activates.
-    const landed = deriveFeedState({ ...allPending(), spaces: resolved([space('g', 'group')]) }, view)
-    expect(landed.activeTab).toBe('spaces')
+    for (const spaces of [pending, resolved([]), resolved([space('g', 'group')]), rejected(new Error('boom'))]) {
+      expect(deriveFeedState({ ...allPending(), spaces }, view).activeTab).toBe('spaces')
+    }
   })
 
   // T10.6 — staleTab: a ?tab= pointing at an absent conditional tab is a legitimate deep link
@@ -191,20 +193,6 @@ describe('deriveFeedState', () => {
   // without producing the tab. A rejection (transient error or the 401 heading to login) proves
   // nothing about absence — the deep link must survive it.
   test('T10.6 staleTab fires only after the governing feed resolves without the tab', () => {
-    const wantSpaces = { requestedTab: 'spaces' } as const
-    expect(deriveFeedState(allPending(), wantSpaces).staleTab).toBe(false)
-    expect(deriveFeedState({ ...allPending(), spaces: resolved([]) }, wantSpaces).staleTab).toBe(true)
-    expect(
-      deriveFeedState({ ...allPending(), spaces: resolved([space('p', 'personal')]) }, wantSpaces).staleTab,
-    ).toBe(true)
-    expect(deriveFeedState({ ...allPending(), spaces: rejected(new Error('boom')) }, wantSpaces).staleTab).toBe(false)
-    expect(
-      deriveFeedState({ ...allPending(), spaces: rejected(new ApiError(401, 'Unauthorized')) }, wantSpaces).staleTab,
-    ).toBe(false)
-    expect(
-      deriveFeedState({ ...allPending(), spaces: resolved([space('g', 'group')]) }, wantSpaces).staleTab,
-    ).toBe(false)
-
     const wantShared = { requestedTab: 'shared' } as const
     expect(deriveFeedState(allPending(), wantShared).staleTab).toBe(false)
     expect(deriveFeedState({ ...allPending(), shared: resolved([]) }, wantShared).staleTab).toBe(true)
@@ -213,6 +201,12 @@ describe('deriveFeedState', () => {
 
     // Always-present tabs can never go stale.
     expect(deriveFeedState(allPending(), onSites).staleTab).toBe(false)
+    const wantSpaces = { requestedTab: 'spaces' } as const
+    expect(deriveFeedState(allPending(), wantSpaces).staleTab).toBe(false)
+    expect(deriveFeedState({ ...allPending(), spaces: resolved([]) }, wantSpaces).staleTab).toBe(false)
+    expect(
+      deriveFeedState({ ...allPending(), spaces: resolved([space('p', 'personal')]) }, wantSpaces).staleTab,
+    ).toBe(false)
     expect(deriveFeedState(allPending(), { requestedTab: 'comments' }).staleTab).toBe(false)
   })
 
@@ -242,10 +236,10 @@ describe('deriveFeedState', () => {
     const view = { requestedTab: 'team' } as const
     const before = deriveFeedState(allPending(), view)
     expect(before.activeTab).toBe('team')
-    expect(before.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'team', 'comments'])
+    expect(before.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'spaces', 'team', 'comments'])
 
     const after = deriveFeedState({ ...allPending(), shared: resolved([site('x')]) }, view)
-    expect(after.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'shared', 'team', 'comments'])
+    expect(after.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'shared', 'spaces', 'team', 'comments'])
     expect(after.activeTab).toBe('team')
   })
 
@@ -261,7 +255,7 @@ describe('deriveFeedState', () => {
   test('C5.1 comments tab is always present across every slot state', () => {
     for (const comments of commentSlotStates) {
       const state = deriveFeedState({ ...allPending(), comments }, onSites)
-      expect(state.tabs.map((tab) => tab.id)).toEqual(['sites', 'starred', 'team', 'comments'])
+      expect(state.tabs.map((tab) => tab.id)).toEqual(['sites', 'starred', 'spaces', 'team', 'comments'])
     }
   })
 
@@ -290,10 +284,10 @@ describe('deriveFeedState', () => {
       { ...allPending(), shared: resolved([site('shared')]) },
       onSites,
     )
-    expect(withShared.tabs.map((tab) => tab.id)).toEqual(['sites', 'starred', 'shared', 'team', 'comments'])
+    expect(withShared.tabs.map((tab) => tab.id)).toEqual(['sites', 'starred', 'shared', 'spaces', 'team', 'comments'])
 
     const withoutShared = deriveFeedState({ ...allPending(), shared: resolved([]) }, onSites)
-    expect(withoutShared.tabs.map((tab) => tab.id)).toEqual(['sites', 'starred', 'team', 'comments'])
+    expect(withoutShared.tabs.map((tab) => tab.id)).toEqual(['sites', 'starred', 'spaces', 'team', 'comments'])
   })
 
   test('C5.2 five-wide derivation preserves representative four-feed goldens', () => {
@@ -305,6 +299,7 @@ describe('deriveFeedState', () => {
           tabs: [
             { id: 'sites', label: 'Your sites', count: null, content: { kind: 'loading' } },
             { id: 'starred', label: 'Starred', count: null, content: { kind: 'loading' } },
+            { id: 'spaces', label: 'Your spaces', count: null, content: { kind: 'loading' } },
             { id: 'team', label: 'Team activity', count: null, content: { kind: 'loading' } },
           ],
           activeTab: 'sites',
@@ -320,6 +315,7 @@ describe('deriveFeedState', () => {
             { id: 'sites', label: 'Your sites', count: null, content: { kind: 'loading' } },
             { id: 'starred', label: 'Starred', count: null, content: { kind: 'loading' } },
             { id: 'shared', label: 'Shared with me', count: 1, rows: [site('shared')] },
+            { id: 'spaces', label: 'Your spaces', count: null, content: { kind: 'loading' } },
             { id: 'team', label: 'Team activity', count: null, content: { kind: 'loading' } },
           ],
           activeTab: 'team',
@@ -334,6 +330,7 @@ describe('deriveFeedState', () => {
           tabs: [
             { id: 'sites', label: 'Your sites', count: null, content: { kind: 'loading' } },
             { id: 'starred', label: 'Starred', count: null, content: { kind: 'loading' } },
+            { id: 'spaces', label: 'Your spaces', count: null, content: { kind: 'loading' } },
             { id: 'team', label: 'Team activity', count: null, content: { kind: 'loading' } },
           ],
           activeTab: 'sites',
@@ -342,13 +339,14 @@ describe('deriveFeedState', () => {
         },
       },
       {
-        // The personal space alone never earns the Spaces tab.
+        // The personal space is not listed: the Spaces tab is there, and empty.
         slots: { ...allPending(), spaces: resolved([space('personal', 'personal')]) },
         view: onSites,
         expected: {
           tabs: [
             { id: 'sites', label: 'Your sites', count: null, content: { kind: 'loading' } },
             { id: 'starred', label: 'Starred', count: null, content: { kind: 'loading' } },
+            { id: 'spaces', label: 'Your spaces', count: 0, content: { kind: 'rows', rows: [] } },
             { id: 'team', label: 'Team activity', count: null, content: { kind: 'loading' } },
           ],
           activeTab: 'sites',
@@ -416,7 +414,7 @@ describe('C5.4 — feedRowPath: hide redundant root-file paths', () => {
   })
 })
 
-// S10 — the Starred tab is UNCONDITIONAL, unlike Shared/Spaces. That was the explicit product call:
+// S10 — the Starred tab is UNCONDITIONAL, unlike Shared. That was the explicit product call:
 // a feature nobody can find before their first star is a feature nobody uses, so the tab (and its
 // empty state) must be there at zero stars. Three consequences follow and are pinned here.
 describe('deriveFeedState — the Starred tab is always present (S10)', () => {
@@ -431,7 +429,7 @@ describe('deriveFeedState — the Starred tab is always present (S10)', () => {
     for (const starred of starredSlotStates) {
       const state = deriveFeedState({ ...allPending(), starred }, onSites)
       expect(state.tabs[1]?.id).toBe('starred')
-      expect(state.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'team', 'comments'])
+      expect(state.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'spaces', 'team', 'comments'])
     }
   })
 
@@ -463,7 +461,7 @@ describe('deriveFeedState — the Starred tab is always present (S10)', () => {
       count: null,
       content: { kind: 'error', message: 'starred feed exploded' },
     })
-    expect(state.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'shared', 'team', 'comments'])
+    expect(state.tabs.map((t) => t.id)).toEqual(['sites', 'starred', 'shared', 'spaces', 'team', 'comments'])
     expect(state.activeTab).toBe('starred')
   })
 
@@ -480,7 +478,7 @@ describe('deriveFeedState — open signup has no team tab', () => {
     expect(ids()).toContain('team')
     expect(ids(false)).toContain('team')
     expect(ids(true)).not.toContain('team')
-    expect(ids(true)).toEqual(['sites', 'starred', 'comments'])
+    expect(ids(true)).toEqual(['sites', 'starred', 'spaces', 'comments'])
   })
 
   test('a ?tab=team deep link falls back to Your sites there', () => {
