@@ -1,3 +1,5 @@
+import { noteAiFeatures, useAiFeatures } from '@/lib/aiFeatures'
+import { noteOpenSignup } from '@/lib/openSignup'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, useLoaderData, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -27,6 +29,8 @@ import type { Me } from '@/lib/types'
 import { deepLinkReady, railFromSearch, type RevealRequest } from '@/lib/viewerCommands'
 import { loadViewer, PREFETCH_FAILED, type PrefetchResult, type ViewerLoaderData } from '@/lib/viewerLoader'
 import { AudioView } from '@/components/AudioView'
+import { PublicViewer } from '@/components/PublicViewer'
+import { notePublicSites } from '@/lib/publicSites'
 import { Spinner } from '@/components/states'
 import { CommandPalette } from '@/components/CommandPalette'
 import { useDownloadShortcut } from '@/hooks/useDownloadShortcut'
@@ -53,6 +57,12 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
 // case already reacts via the `src` memo below.
 export function Component() {
   const params = useParams()
+  const data = useLoaderData() as ViewerLoaderData
+  // A signed-out visitor of a public page gets the page and a sign-in link, nothing else.
+  if (data.site.anonymous) {
+    const key = `${params.space}/${params.site}`
+    return <PublicViewer key={key} site={data.site} sitePath={params['*'] ?? ''} entryPath={data.entryPath} />
+  }
   return <Viewer key={`${params.space}/${params.site}`} />
 }
 
@@ -102,6 +112,10 @@ function Viewer() {
   // `dirty` is a reducer INPUT, read at dispatch time from a ref: the draft stays inside the
   // Composer (Composer.onDirtyChange), and a re-render per keystroke would buy nothing.
   const dirtyRef = useRef(false)
+  // Read from the frame-message handler, which outlives renders: a ref keeps it current.
+  const aiFeatures = useAiFeatures()
+  const aiFeaturesRef = useRef(aiFeatures)
+  aiFeaturesRef.current = aiFeatures
   const onDirtyChange = useCallback((d: boolean) => {
     dirtyRef.current = d
   }, [])
@@ -462,7 +476,9 @@ function Viewer() {
       // is the authority on whether this opens anything (#117).
       else if (intent.type === 'commentKey') dispatchPopover({ type: 'commentKey' })
       // Same contract as commentKey, for the ask panel's own shortcut.
-      else if (intent.type === 'askKey') dispatchPopover({ type: 'askKey' })
+      else if (intent.type === 'askKey') {
+        if (aiFeaturesRef.current) dispatchPopover({ type: 'askKey' })
+      }
       // A click on a painted highlight — the page→rail direction. The id is looked up in OUR
       // threads (a forged one matches nothing and reveals nothing), and the rail is necessarily
       // already open, since nothing is painted while it's closed.
@@ -487,6 +503,9 @@ function Viewer() {
       .get<Me>('/api/auth/me')
       .then((m) => {
         setMe(m)
+        noteOpenSignup(m)
+        noteAiFeatures(m)
+        notePublicSites(m)
         // Site-level visit (filePath '') — recorded once Me is known, independent of any in-iframe
         // navigation (which may never report a file, e.g. a single-page site with no postMessage).
         recordVisit(m.id, { spaceSlug: site.spaceSlug, siteSlug: site.siteSlug, title: site.title, filePath: '' })
@@ -792,6 +811,7 @@ function Viewer() {
                 onSubmit={createPopoverThread}
                 onSubmitVoice={createPopoverVoiceThread}
                 onAsk={onAsk}
+                askEnabled={aiFeatures}
                 loadMentions={() => comments.mentionable(site)}
                 onDirtyChange={onDirtyChange}
               />

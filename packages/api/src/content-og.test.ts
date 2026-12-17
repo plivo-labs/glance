@@ -48,6 +48,17 @@ describe('GET /_glance/og/:space/:site.png', () => {
     expect(cards).toEqual([{ title: 'Q3 Report', spaceSlug: 'acme', siteSlug: 'report' }])
   })
 
+  test('per-site origins: the card is served on the shared host only, never on a site host', async () => {
+    const s = setup()
+    await seedReport(s)
+    const { render } = fakeRender()
+    const sig = await signOgSig(SECRET, 'acme', 'report')
+    const env = { ...(s.env as object), CONTENT_URL: 'https://*.pages.example.com', OG_RENDER: render } as Parameters<typeof s.app.request>[2]
+    const at = (host: string) => s.app.request(`https://${host}/_glance/og/acme/report.png?sig=${sig}`, {}, env)
+    expect((await at('static.pages.example.com')).status).toBe(200)
+    expect((await at('11111111-2222-4333-8444-555555555555.pages.example.com')).status).toBe(404)
+  })
+
   test('a missing or malformed signature is an opaque 404 — no render, no existence signal', async () => {
     const s = setup()
     await seedReport(s)

@@ -38,6 +38,20 @@ const notReadyBody = (status: 'none' | 'unavailable', stale: boolean, currentVer
   currentVersion,
 })
 
+// A summary describes the content of ONE version. Once the site's content has been replaced, the
+// stored text may describe things the owner has since removed, and the people who can open the
+// site now are not necessarily the people who could then (a private page made public). So a
+// summary of another content version is never sent: the reader is told there is none for this
+// version (`stale: true` says an older one exists) and may generate one. A summary that is only
+// behind on the PROMPT version describes the current content and stays readable.
+const forOtherContent = (row: Pick<SiteSummary, 'contentVersion'>, currentVersion: number) =>
+  row.contentVersion !== currentVersion
+
+const summaryBody = (row: StoredSummary, currentVersion: number, aiAvailable: boolean) =>
+  forOtherContent(row, currentVersion)
+    ? notReadyBody(aiAvailable ? 'none' : 'unavailable', true, currentVersion)
+    : readyBody(row, currentVersion)
+
 const SUMMARY_COLUMNS = {
   id: siteSummaries.id,
   siteId: siteSummaries.siteId,
@@ -93,9 +107,9 @@ summary.get('/:space/:site/summary', async (c) => {
   const gate = await gated(c)
   if (gate instanceof Response) return gate
   const { site, row } = gate
-  if (row) return c.json(readyBody(row, site.contentVersion))
-
   const deps = summarizeDeps(c.env)
+  if (row) return c.json(summaryBody(row, site.contentVersion, Boolean(deps.ai)))
+
   return c.json(notReadyBody(deps.ai ? 'none' : 'unavailable', false, site.contentVersion))
 })
 
@@ -157,5 +171,5 @@ summary.post('/:space/:site/summary', async (c) => {
     db.select({ contentVersion: sites.contentVersion }).from(sites).where(eq(sites.id, site.id)).limit(1),
   ])
   const survivor = survivorRows[0] ?? { ...fields, id: '', siteId: site.id, createdAt: fields.updatedAt }
-  return c.json(readyBody(survivor, versionRows[0]?.contentVersion ?? site.contentVersion))
+  return c.json(summaryBody(survivor, versionRows[0]?.contentVersion ?? site.contentVersion, true))
 })

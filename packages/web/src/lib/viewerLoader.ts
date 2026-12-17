@@ -39,6 +39,8 @@ export async function loadViewer(args: {
   }
   const entry = resolveEntryPath(args.sitePath, site.indexPath)
   if (entry === null) return { site, entryPath: null, commentsPromise: null }
+  // A signed-out visitor of a public page has no comments to fetch: the request would only 401.
+  if (site.anonymous) return { site, entryPath: entry, commentsPromise: null }
   // Fired UNAWAITED: the loader (and thus the iframe) resolves while this is still pending. The
   // catch is attached HERE so a rejection is always observed, even if never consumed.
   const commentsPromise = comments.list(site, entry).catch<PrefetchResult>(() => PREFETCH_FAILED)

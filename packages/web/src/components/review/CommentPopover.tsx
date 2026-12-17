@@ -73,6 +73,7 @@ export function CommentPopover({
   onSubmit,
   onSubmitVoice,
   onAsk,
+  askEnabled = true,
   loadMentions,
   onDirtyChange,
 }: {
@@ -88,6 +89,8 @@ export function CommentPopover({
   // Streams one answer. Rejects with ApiError (or whatever the fetch throws) on failure; the panel
   // owns turning that into the error state and a Retry.
   onAsk: (question: string, anchor: Anchor, onToken: (text: string) => void, signal: AbortSignal) => Promise<void>
+  // False on a deploy with the AI features switched off: the chip then offers Comment only.
+  askEnabled?: boolean
   loadMentions?: () => Promise<MentionUser[]>
   // Whether the draft has text, reported up because `dirty` is an INPUT to the reducer (a typed
   // draft survives an incidental re-selection). The draft itself stays in the Composer/ask panel.
@@ -115,20 +118,22 @@ export function CommentPopover({
               C
             </kbd>
           </button>
-          <button
-            type="button"
-            aria-label="Ask AI about selection"
-            onClick={onAskActivate}
-            className="inline-flex items-center gap-1.5 rounded-md border bg-popover px-2 py-1 font-medium text-popover-foreground text-xs shadow-sh1 hover:bg-accent"
-          >
-            Ask
-            <Sparkles className="size-3.5" />
-            {/* Mirrors the C keycap above — same discoverability gap (the A binding lives in the
-                iframe too), same small-screen hiding, same aria-label override. */}
-            <kbd className="hidden rounded border bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground sm:inline">
-              A
-            </kbd>
-          </button>
+          {askEnabled && (
+            <button
+              type="button"
+              aria-label="Ask AI about selection"
+              onClick={onAskActivate}
+              className="inline-flex items-center gap-1.5 rounded-md border bg-popover px-2 py-1 font-medium text-popover-foreground text-xs shadow-sh1 hover:bg-accent"
+            >
+              Ask
+              <Sparkles className="size-3.5" />
+              {/* Mirrors the C keycap above — same discoverability gap (the A binding lives in the
+                  iframe too), same small-screen hiding, same aria-label override. */}
+              <kbd className="hidden rounded border bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground sm:inline">
+                A
+              </kbd>
+            </button>
+          )}
         </Anchored>
       )}
       {composer && (

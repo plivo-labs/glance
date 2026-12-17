@@ -13,7 +13,7 @@
   "vars": {
     "APP_URL": "https://glance.YOUR-SUBDOMAIN.workers.dev", // EDIT: replace with your own (see README)
     "CONTENT_URL": "https://glance-content.YOUR-SUBDOMAIN.workers.dev", // EDIT: replace with your own (see README)
-    "ALLOWED_HD": "yourcompany.com", // EDIT: replace with your own (see README)
+    "ALLOWED_HD": "yourcompany.com", // EDIT: replace with your own (see README); "*" opens sign-in to any verified email
     "SUPERADMIN_EMAIL": "you@yourcompany.com", // EDIT: replace with your own (see README)
     "WRITE_FREEZE": "0" // "1" = maintenance write freeze (see DEPLOY.md)
   },

@@ -27,7 +27,7 @@ Set the `vars` block in both configs:
 |---|---|
 | `APP_URL` | `https://glance.your-subdomain.workers.dev` |
 | `CONTENT_URL` | `https://glance-content.your-subdomain.workers.dev` |
-| `ALLOWED_HD` | `yourcompany.com` (Google Workspace domain) |
+| `ALLOWED_HD` | `yourcompany.com` (Google Workspace domain), or `*` to let any account with a verified email sign in |
 | `SUPERADMIN_EMAIL` | `you@yourcompany.com` |
 
 Also update `_headers` `frame-src` and the content worker `frame-ancestors` to the real `CONTENT_URL`.
@@ -124,6 +124,65 @@ A Google sign-in on an email that another Google account already holds (a Worksp
 ```bash
 cd packages/api
 wrangler d1 execute glance-db --remote --command "UPDATE users SET googleId = NULL WHERE email = 'name@yourcompany.com'"
+```
+
+## Open signup (optional)
+
+By default Glance is for one company: only accounts in `ALLOWED_HD` can sign in, and everyone signed in is treated as a colleague. Set `ALLOWED_HD` to `*` to let any account with a verified email sign in instead.
+
+Accounts on an open-signup deploy are strangers to each other, so the "everyone signed in" surfaces are switched off:
+
+- **No `team` visibility.** A new site is `private` unless a tier is named, and `team` (or legacy `public`) is stored as `members`: the site's own space. The CLI sends `team` by default, so a plain `glance deploy` lands as `members` of the target space; in a personal space that is the owner alone.
+- **No team activity feed**, and an access request can only be answered by sharing with the person who asked.
+- **No user directory.** The share and invite pickers list only people the caller already works with (members of their spaces, people their sites are shared with). Anyone else is found by typing their exact email address.
+
+Choose the mode before the first sign-in. Switching an existing single-company deploy to `*` does not rewrite sites already stored as `team`, and a `team` page is readable by every signed-in account. So while any `team` site is left, an open-signup deploy lets the accounts it already has sign in but creates no new ones (the sign-in page says new accounts can't be created right now). Move those pages to their own spaces first, then sign-up opens by itself:
+
+```sh
+wrangler d1 execute glance-db --remote --command "UPDATE sites SET visibility = 'members' WHERE visibility = 'team'"
+```
+
+### One origin per site
+
+By default every site is served from the one `CONTENT_URL` origin. That keeps uploaded pages away from the app's session cookie, but not from each other: pages on one origin can read each other's storage, and each other's DOM when they hold a window reference. Inside one company that is a small risk. Between strangers it is not, so **an open sign-up deploy (`ALLOWED_HD="*"`) requires this**: until `CONTENT_URL` is a wildcard, uploads and forks there are refused with `503` and a message naming the setting. Sign-in and viewing still work. A single-company deploy may keep the one origin. To give each site its own origin:
+
+1. Point a wildcard hostname at the content worker: a proxied wildcard DNS record and a worker route `*.pages.yourdomain.com/*` in `wrangler.content.jsonc`. `*.workers.dev` cannot do this; it needs a zone of your own, and a certificate that covers the wildcard (Universal SSL covers one level, `*.yourdomain.com`; a deeper name needs an advanced certificate). Use a name of its own for this, ideally a separate registrable domain: a base that the app's own host sits under (`*.yourdomain.com` with the app on `glance.yourdomain.com`) is not accepted as a wildcard, because every site would then be a sibling of the app.
+2. Set `CONTENT_URL` to that name with `*` as the first label, `https://*.pages.yourdomain.com`, on BOTH workers. The content worker does not get this var by default; with it, a site asked for on any host but its own does not exist. (Content links are also signed for the site's own host, so one site's link is refused on another site's host even where the content worker was not given the var.)
+3. Use the same value wherever the single URL went: `frame-src` and `media-src` in `_headers` (`https://*.pages.yourdomain.com` is a valid CSP source).
+
+Each site is then served from `https://<site-id>.pages.yourdomain.com`, the Slack card image from `static.`, and nothing else changes. Whatever sits in front of the content worker must pass the hostname through unchanged.
+
+### Settings that usually go with it
+
+All optional `vars`, all off when unset, and usable on any deploy:
+
+| Var | What it does |
+|---|---|
+| `USER_STORAGE_LIMIT_MB` | Caps the site files one account's sites may hold, in megabytes (for example `100`). An upload or fork that would cross it is refused with `413`. A redeploy replaces a site's files, so only the difference counts; an editor's redeploy counts against the site's owner. The per-file (20 MB) and per-deploy (200 files, 100 MB) limits apply regardless. |
+| `ENABLE_AI_FEATURES` | `0` (or `false` / `off`) switches off the AI features: summaries, "Ask" on a selection and voice-comment transcripts. The web app hides the first two; a voice comment still posts, without a transcript. Unset means on. |
+| `PRIVACY_URL`, `TERMS_URL`, `ACCEPTABLE_USE_URL` | Links shown under the sign-in buttons. Each must be an `http(s)` URL. |
+| `PUBLIC_SITES_DOMAIN` | Turns on a `public` visibility tier: a page anyone can open with its link, without signing in. The value says who may publish that way: an email domain (for example `yourcompany.com`), or `*` for every account. For an account outside a named domain `public` keeps its legacy meaning and is stored as `team` (`members` with open sign-up). With `*` on an open sign-up deploy anyone on the internet can publish a page that opens without a sign-in, so have a way to take pages down (the admin panel archives a site) before choosing it. A signed-out visitor only views the page: no comments, no `glance.db`, no file list, and the view is not counted. A signed-in viewer can open and comment on it like a `team` page. Public pages are served with `X-Robots-Tag: noindex`. Set the var on BOTH workers (the main worker and the content worker): the content worker checks it on every signed-out request, reading the site's tier from the primary database, so unsetting it (or an owner switching a page back) stops signed-out access at once, including links already handed out. The pages keep their tier and open again if it is set back. A folder without an `index.html` shows its file listing to signed-in viewers only. Notes: (1) narrowing the value later (from `*` to a domain) stops new publishing by other accounts but does not unpublish pages already public; list them with the admin panel's visibility filter and archive what should go (with the tier off the filter is not in the dropdown; open the admin Sites tab with `?visibility=public` in the address). (2) With a named domain on an open sign-up deploy, an address in the domain is not enough by itself: the sign-in must also have proven the mailbox (a Google Workspace account whose `hd` is that domain, a gmail.com address, or the OIDC provider). The proof lives in the session, so it applies to browser sessions and CLI logins, not to API keys, and an account signed in before an upgrade signs in once more to get it. A single-domain deploy already required `hd` and is unchanged. (3) Inside one company a public page stays in the team feed and search; with open sign-up it is listed only to its owner, its space's members and people it is shared with. (4) From the CLI it is `glance deploy --visibility public`; the CLI prints whether the page ended up public or was stored on a signed-in tier. Optionally add a rate-limit binding named `PUBLIC_VIEW_LIMITER` to the main worker's `ratelimits` to cap signed-out requests per address. |
+
+### Handing an address over to a new instance
+
+When a company instance moves to a new domain and its old address becomes an open-signup one, links to the company's pages are still out in the world. Two settings on the instance that now answers the old address keep them working:
+
+1. Store the moved space slugs as a JSON array under the `moved_spaces` key of the sessions KV namespace (`[]` if none moved):
+
+   ```sh
+   wrangler kv key put moved_spaces '["alice","platform"]' --binding GLANCE_SESSIONS --remote
+   ```
+
+2. Then set `MOVED_SPACES_ORIGIN` to the instance the spaces moved to, for example `https://internal.yourcompany.com`.
+
+Do them in that order. With the origin set the list is required: while the key is missing or is not a JSON array, no space can be created at all (new sign-ups are turned away and `POST /api/spaces` answers `503`), because a list that cannot be read must not be taken to mean that every name is free. KV can take up to a minute to show a write everywhere, so write the list a few minutes before the address is handed over, and allow the same when adding a name later.
+
+A page request for `/<moved-space>/…` is then redirected (`302`) to the same path and query on that origin, and nobody can take one of those slugs here, so an old link can never land on someone else's page. `/api/*` is never redirected. The list is reread about once a minute, so it can be replaced without a deploy.
+
+Page requests only reach the worker if `run_worker_first` covers them. On the instance that sets `MOVED_SPACES_ORIGIN`, widen it in `wrangler.jsonc`; every page that is not a moved space is passed to the asset layer unchanged:
+
+```jsonc
+"run_worker_first": ["/*", "!/assets/*"]
 ```
 
 ## OIDC sign-in (optional)

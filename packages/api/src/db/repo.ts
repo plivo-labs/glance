@@ -1,7 +1,7 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import { batchAll } from '../lib/d1'
-import { slugCandidates, slugifyHandle } from '../lib/slug'
+import { slugCandidates, slugifyHandle, slugSuffix } from '../lib/slug'
 import type { SessionUser } from '../types'
 import {
   type Site,
@@ -80,13 +80,31 @@ export function isUniqueConstraintError(err: unknown): boolean {
  * caller (findOrCreateUser / bootstrapSuperadminByEmail), which has already inserted the user row,
  * never strands a user with no personal space.
  */
-export async function createPersonalSpace(db: DrizzleD1Database, userId: string, email: string): Promise<void> {
+export async function createPersonalSpace(
+  db: DrizzleD1Database,
+  userId: string,
+  email: string,
+  // Slugs nobody may take on this deploy (lib/moved-spaces.ts); the walk simply steps past them.
+  reserved: ReadonlySet<string> = NO_RESERVED,
+): Promise<void> {
   const base = slugifyHandle(email)
-  await createSpaceWithFreeSlug(db, slugCandidates(base), {
+  // After the readable candidates, two that no other account computes: on a deploy anyone can sign
+  // up to, a common handle (`john`) runs out of `john-1`…`john-25`, and a sign-up must not fail
+  // (leaving an account with no space) for that.
+  const stem = base.slice(0, 33)
+  const fallbacks = [`${stem}-${slugSuffix(email)}`, `${stem}-${slugSuffix(userId)}`]
+  await createSpaceWithFreeSlug(db, withoutReserved([...slugCandidates(base), ...fallbacks], reserved), {
     name: email.split('@')[0] ?? base,
     type: 'personal',
     createdBy: userId,
   })
+}
+
+const NO_RESERVED: ReadonlySet<string> = new Set()
+
+/** `candidates` minus the reserved slugs, in order. */
+export function withoutReserved(candidates: string[], reserved: ReadonlySet<string>): string[] {
+  return reserved.size === 0 ? candidates : candidates.filter((slug) => !reserved.has(slug))
 }
 
 /**
@@ -134,6 +152,7 @@ export async function bootstrapSuperadminByEmail(
   // reached repo module never pulls whats-new/catalog into the content worker's bundle — the auth
   // path supplies NEWEST_RELEASE_DATE; default null keeps an existing promotion / tests catalog-free.
   lastSeenReleaseAt: string | null = null,
+  reserved: ReadonlySet<string> = NO_RESERVED,
 ): Promise<SessionUser> {
   const email = rawEmail.toLowerCase()
   const existing = (await db.select().from(users).where(eq(users.email, email)).limit(1))[0]
@@ -149,7 +168,7 @@ export async function bootstrapSuperadminByEmail(
   // Caught-up default (watermark = newest, supplied by the auth path) so a freshly bootstrapped
   // superadmin isn't greeted by a backlog of "unread" release notes. Mirrors findOrCreateUser.
   await db.insert(users).values({ id, email, name, googleId: null, role: 'superadmin', lastSeenReleaseAt })
-  await createPersonalSpace(db, id, email)
+  await createPersonalSpace(db, id, email, reserved)
   return { id, email, name, role: 'superadmin' }
 }
 
@@ -303,6 +322,10 @@ export async function listMentionableUsers(
   db: DrizzleD1Database,
   site: Pick<Site, 'id' | 'spaceId' | 'visibility' | 'ownerId' | 'status'>,
   callerId: string,
+  // True on a deploy anyone can sign up to. There "everyone who can open it" is every stranger with
+  // an account, so no tier offers the whole user list: `team` (rows from before the deploy opened)
+  // and `public` both fall back to the people already attached to the site.
+  openSignup = false,
 ): Promise<UserLite[]> {
   // Archived and expired sites are 410 for everyone (superadmin aside) — nobody is mentionable.
   if (site.status !== 'active') return []
@@ -310,8 +333,9 @@ export async function listMentionableUsers(
   const project = { id: users.id, name: users.name, email: users.email }
   const byName = sql`coalesce(${users.name}, ${users.email})`
 
-  // team: any authenticated user can open the site, so everyone (minus the caller) is mentionable.
-  if (site.visibility === 'team') {
+  // team, and public inside one company: every colleague can open the site, so everyone (minus
+  // the caller) is mentionable.
+  if (!openSignup && (site.visibility === 'team' || site.visibility === 'public')) {
     return db.select(project).from(users).where(ne(users.id, callerId)).orderBy(byName)
   }
 
@@ -332,12 +356,18 @@ export async function listMentionableUsers(
     .where(eq(spaceMembers.spaceId, site.spaceId))
 
   const grants =
-    site.visibility === 'members'
+    // Reached with team/public only on an open-signup deploy (see above): the people already
+    // attached to the site, the same set as `members`.
+    site.visibility !== 'private'
       ? await Promise.all([userShareRows, groupShareRows, spaceMemberRows])
       : await Promise.all([userShareRows, groupShareRows])
 
   const ids = new Set<string>([site.ownerId])
   for (const rows of grants) for (const r of rows) ids.add(r.userId)
+  // With open sign-up a `team`/`public` page opens for any account, but the people attached to it
+  // are named only to each other: a stranger who was handed the link gets no list (and so can
+  // mention nobody).
+  if (openSignup && !ids.has(callerId)) return []
   ids.delete(callerId)
   if (ids.size === 0) return []
   return db.select(project).from(users).where(inArray(users.id, [...ids])).orderBy(byName)

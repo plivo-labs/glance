@@ -42,9 +42,17 @@ func (c *client) read(argv []string) error {
 		ContentURL     string   `json:"contentUrl"`
 		Files          []string `json:"files"`
 		ContentVersion int      `json:"contentVersion"`
+		// Set when the server answered as it would a signed-out visitor: the page is public and the
+		// saved login was not accepted (expired or revoked).
+		Anonymous bool `json:"anonymous"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
 		return err
+	}
+	// A pull needs the caller's own access. Say what is actually wrong instead of letting the missing
+	// manifest read as a permissions problem.
+	if doPull && meta.Anonymous {
+		return fmt.Errorf("Can't pull %s/%s: your login has expired. Run `glance login` and try again.", space, name)
 	}
 
 	if doPull {

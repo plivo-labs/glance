@@ -25,7 +25,7 @@ import {
   spaces,
   users,
 } from '../db/schema'
-import { canReplace, checkAccess } from '../lib/access'
+import { anonymousAccess, canReplace, checkAccess } from '../lib/access'
 import { isTheme } from '../themes/registry'
 import { batchAll, chunk, D1_MAX_IN, FEED_ID_CHUNK } from '../lib/d1'
 import { fireAndForget } from '../lib/events'
@@ -36,10 +36,14 @@ import { computeSiteInsights } from '../lib/site-insights'
 import { readSessionOrBearer } from '../lib/session'
 import { fetchAccessFacts, isSharedFromFacts, resolveSite, resolveSiteForAccess } from '../lib/site-access'
 import { deliverSlack, type SlackRecipient, slackDepsFromEnv, slackEnabled } from '../lib/slack'
+import { storageAllows } from '../lib/quota'
 import { isValidSlug } from '../lib/slug'
 import { copyObjects, deleteKeys, deleteSiteObjects } from '../lib/storage'
 import { signToken } from '../lib/token'
-import { isVisibility, normalizeVisibility } from '../lib/visibility'
+import { isOpenSignup } from '../lib/oauth'
+import { contentOrigin, publishingBlocked, tokenScope } from '../lib/content-origin'
+import { ANONYMOUS_VIEWER, publicSitesEnabled } from '../lib/public-sites'
+import { defaultVisibility, isVisibility, writableVisibility } from '../lib/visibility'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
 import type { AppEnv, SessionUser } from '../types'
 
@@ -49,6 +53,25 @@ import type { AppEnv, SessionUser } from '../types'
 // relative sub-resources, so it must outlast a real viewing session — 5min broke long views
 // and lazily-loaded assets. Re-minted on every viewer load.
 const CONTENT_TOKEN_TTL = 60 * 60 // 1h
+
+/** The tier a fork inherits from its source: the source's own, put through the same narrowing as a
+ *  tier a request names, so a `team` row left over from before a deploy opened sign-up is not copied. */
+const inheritedVisibility = (env: AppEnv['Bindings'], source: Visibility): Visibility => {
+  const vis = writableVisibility(env, source)
+  return isVisibility(vis) ? vis : defaultVisibility(env)
+}
+
+/** The rows the "everyone here" surfaces (team feed, search) list by tier alone. Inside one company
+ *  a `public` page is still a page every colleague can open, so it stays listed next to `team`.
+ *  On an open-signup deploy it is a page for people who were given the link: never listed. */
+// Without a public tier this is exactly the old `visibility = 'team'`, which the feed's
+// (status, visibility, updatedAt) index returns already ordered.
+// With open sign-up nothing is listed by tier alone, `team` rows from before the deploy opened
+// included: they still open by link (DEPLOY.md), but no stranger is handed a list of them.
+const orgWide = (env: Pick<AppEnv['Bindings'], 'ALLOWED_HD' | 'PUBLIC_SITES_DOMAIN'>): SQL => {
+  if (isOpenSignup(env)) return sql`0 = 1`
+  return publicSitesEnabled(env) ? inArray(sitesTable.visibility, ['team', 'public']) : eq(sitesTable.visibility, 'team')
+}
 const ACCESS_REQUEST_DEDUPE_MS = 24 * 60 * 60 * 1000
 
 export const sites = new Hono<AppEnv>()
@@ -95,6 +118,9 @@ export async function searchSites(
   user: SessionUser,
   q: string,
   limit = 20,
+  // Decides whether `public` pages are found by tier (see `orgWide`); a caller that passes none
+  // gets the behaviour of a deploy without that tier.
+  env: Pick<AppEnv['Bindings'], 'ALLOWED_HD' | 'PUBLIC_SITES_DOMAIN'> = { ALLOWED_HD: '' },
 ): Promise<SearchRow[]> {
   const term = `%${escapeLike(q.trim().toLowerCase())}%`
   const qMatch = sql`(lower(${sitesTable.title}) like ${term} escape '\\' or lower(${sitesTable.slug}) like ${term} escape '\\' or lower(${spaces.slug}) like ${term} escape '\\' or lower(${spaces.name}) like ${term} escape '\\')`
@@ -114,7 +140,7 @@ export async function searchSites(
   // the admin panel (metadata only), never this openable-sites search.
   const active = eq(sitesTable.status, 'active')
   const reaches = [
-    or(eq(sitesTable.ownerId, user.id), eq(sitesTable.visibility, 'team')),
+    or(eq(sitesTable.ownerId, user.id), orgWide(env)),
     ...chunk([...memberSpaces], D1_MAX_IN).map((ids) => inArray(sitesTable.spaceId, ids)),
     ...chunk([...shared], D1_MAX_IN).map((ids) => inArray(sitesTable.id, ids)),
   ]
@@ -172,7 +198,7 @@ sites.post('/', requireAuth, requireControlGrant, async (c) => {
     return c.json({ error: 'spaceSlug and siteSlug are required' }, 400)
   }
   if (!isValidSlug(siteSlug)) return c.json({ error: 'invalid siteSlug' }, 400)
-  const vis = normalizeVisibility(visibility)
+  const vis = writableVisibility(c.env, visibility, user)
   if (visibility !== undefined && !isVisibility(vis)) {
     return c.json({ error: 'invalid visibility' }, 400)
   }
@@ -202,7 +228,7 @@ sites.post('/', requireAuth, requireControlGrant, async (c) => {
       spaceId: space.id,
       slug: siteSlug,
       title: typeof title === 'string' ? title : null,
-      visibility: isVisibility(vis) ? vis : 'team',
+      visibility: isVisibility(vis) ? vis : defaultVisibility(c.env),
       ownerId: user.id,
     })
   } catch (err) {
@@ -276,6 +302,8 @@ sites.get('/shared', requireAuth, async (c) => {
 // the feed stays live. Visible to any signed-in member (the team tier is already visible team-wide).
 // Capped — this is an at-a-glance activity feed, not a full log.
 sites.get('/team', requireAuth, async (c) => {
+  // No company-wide tier on an open-signup deploy, so there is no team feed to show.
+  if (isOpenSignup(c.env)) return c.json([])
   const user = c.get('user')
   const db = c.get('db')
   const rows = await db
@@ -288,7 +316,7 @@ sites.get('/team', requireAuth, async (c) => {
     .from(sitesTable)
     .innerJoin(spaces, eq(sitesTable.spaceId, spaces.id))
     .innerJoin(users, eq(sitesTable.ownerId, users.id))
-    .where(and(eq(sitesTable.status, 'active'), eq(sitesTable.visibility, 'team')))
+    .where(and(eq(sitesTable.status, 'active'), orgWide(c.env)))
     .orderBy(desc(sitesTable.updatedAt))
     .limit(50)
   return c.json(
@@ -308,7 +336,7 @@ sites.get('/search', requireAuth, async (c) => {
   const db = c.get('db')
   const q = (c.req.query('q') ?? '').trim()
   if (!q) return c.json([])
-  const rows = await searchSites(db, user, q)
+  const rows = await searchSites(db, user, q, undefined, c.env)
   return c.json(
     rows.map((r) => ({
       id: r.id,
@@ -384,19 +412,54 @@ sites.get('/:spaceSlug/:siteSlug', async (c) => {
   // leaks — the site row rides the same batch.
   if (!site) return c.json({ error: 'not found' }, 404)
 
+  // Signed-out visitor on a deploy with a public tier: a `public` site answers with the page and
+  // nothing else. Anything this branch does not return falls through to the signed-in rules
+  // below, which 401 a null user exactly as before.
+  if (!user && publicSitesEnabled(c.env) && anonymousAccess(site).ok) {
+    if (c.env.PUBLIC_VIEW_LIMITER) {
+      const key = c.req.header('cf-connecting-ip') ?? 'unknown'
+      const { success } = await c.env.PUBLIC_VIEW_LIMITER.limit({ key })
+      if (!success) return c.json({ error: 'rate limited' }, 429)
+    }
+    // The manifest was left out of the batch above (a signed-out probe must stay one cheap
+    // read); only a site that turned out to be public pays for it, to resolve its entry file.
+    const paths = await filesStmt
+    return c.json({
+      id: site.id,
+      spaceSlug,
+      siteSlug,
+      title: site.title,
+      visibility: site.visibility,
+      status: site.status,
+      theme: site.theme,
+      isOwner: false,
+      canReplace: false,
+      starred: false,
+      anonymous: true,
+      // Bound to no account: the content worker serves it only while the site is still public.
+      contentUrl: `${contentOrigin(c.env, site.id)}/_t/${await signToken(
+        c.env.CONTENT_TOKEN_SECRET,
+        ANONYMOUS_VIEWER,
+        tokenScope(c.env, spaceSlug, siteSlug, site.id),
+        CONTENT_TOKEN_TTL,
+      )}/${spaceSlug}/${siteSlug}/`,
+      indexPath: resolveIndexPath(paths.map((f) => f.path)),
+    })
+  }
+
   const [siteFiles = [], starRows = []] = extras
   const role = facts.directRole
   const access = checkAccess(site, user, facts.isMember, isSharedFromFacts(facts))
   if (!access.ok) return c.json({ error: 'forbidden' }, access.status)
 
-  // Every tier requires an authenticated viewer (checkAccess 401s otherwise), so `user` is
-  // non-null here. The token is bound to `user.id` + scope; the content worker re-runs
+  // Every tier requires an authenticated viewer here (checkAccess 401s otherwise), so `user` is
+  // non-null. The token is bound to `user.id` + scope; the content worker re-runs
   // checkAccess at serve time so a revoked share / tightened tier stops serving immediately.
   if (!user) return c.json({ error: 'forbidden' }, 401)
-  const contentUrl = `${c.env.CONTENT_URL}/_t/${await signToken(
+  const contentUrl = `${contentOrigin(c.env, site.id)}/_t/${await signToken(
     c.env.CONTENT_TOKEN_SECRET,
     user.id,
-    `${spaceSlug}/${siteSlug}`,
+    tokenScope(c.env, spaceSlug, siteSlug, site.id),
     CONTENT_TOKEN_TTL,
   )}/${spaceSlug}/${siteSlug}/`
 
@@ -549,6 +612,8 @@ sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, asy
   const body = (await c.req.json().catch(() => null)) as { mode?: unknown } | null
   const mode = body?.mode
   if (mode !== 'user' && mode !== 'team') return c.json({ error: 'invalid mode' }, 400)
+  // 'team' would open the site to every account on an open-signup deploy; only a per-user grant exists there.
+  if (mode === 'team' && isOpenSignup(c.env)) return c.json({ error: 'invalid mode' }, 400)
   const [row] = await db
     .select({ actorId: notifications.actorId, siteId: sitesTable.id, siteSlug: sitesTable.slug, spaceSlug: spaces.slug })
     .from(notifications)
@@ -570,7 +635,12 @@ sites.post('/access-requests/:id/approve', requireAuth, requireControlGrant, asy
   const pending = sql`exists (select 1 from notifications where id = ${id} and snippet is null)`
   const grant =
     mode === 'team'
-      ? db.update(sitesTable).set({ visibility: 'team' }).where(and(eq(sitesTable.id, row.siteId), pending))
+      ? // Only ever widens: a page that has since been made `public` is already open to the requester,
+        // and setting `team` on it would take it away from its signed-out readers.
+        db
+          .update(sitesTable)
+          .set({ visibility: 'team' })
+          .where(and(eq(sitesTable.id, row.siteId), inArray(sitesTable.visibility, ['private', 'members']), pending))
       : db
           .insert(siteUserShares)
           .select(sql`select ${row.siteId}, ${row.actorId}, 'viewer' where ${pending}`)
@@ -694,8 +764,11 @@ sites.patch('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     expiresAt?: string | null
     status?: SQL
   } = {}
-  if (visibility !== undefined) {
-    const vis = normalizeVisibility(visibility)
+  // Naming the tier the site is already on changes nothing. Without this, re-sending a stored tier
+  // the caller could no longer SET (`public` after the publishing rule was narrowed, `team` after a
+  // deploy opened sign-up) would quietly move the site to a narrower one.
+  if (visibility !== undefined && visibility !== site.visibility) {
+    const vis = writableVisibility(c.env, visibility, user)
     if (!isVisibility(vis)) return c.json({ error: 'invalid visibility' }, 400)
     patch.visibility = vis
   }
@@ -792,6 +865,9 @@ async function freeForkSlug(db: DrizzleD1Database, spaceId: string, base: string
 // no shares, no comments, version 0. Read access is the whole gate — if you can open it, you can
 // fork it (you could already download the bytes and redeploy them by hand).
 sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async (c) => {
+  // A fork puts content under the caller's name, so it is publishing like an upload is.
+  const blocked = publishingBlocked(c.env)
+  if (blocked) return c.json({ error: blocked }, 503)
   const user = c.get('user')
   const db = c.get('db')
   const { spaceSlug, siteSlug } = c.req.param()
@@ -815,7 +891,7 @@ sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async
   // Same normalize-then-validate as PATCH, so legacy wire tiers are mapped rather than rejected.
   let wantVisibility: Visibility | undefined
   if (body?.visibility !== undefined) {
-    const vis = normalizeVisibility(body.visibility)
+    const vis = writableVisibility(c.env, body.visibility, user)
     if (!isVisibility(vis)) return c.json({ error: 'invalid visibility' }, 400)
     wantVisibility = vis
   }
@@ -856,6 +932,15 @@ sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async
     .from(filesTable)
     .where(eq(filesTable.siteId, site.id))
 
+  // A fork is a full copy, so it spends the forker's storage allowance (lib/quota.ts).
+  const quota = await storageAllows(
+    c.env,
+    db,
+    user.id,
+    sourceFiles.reduce((sum, f) => sum + (f.size ?? 0), 0),
+  )
+  if (!quota.ok) return c.json(quota.body, 413)
+
   // Copy the bytes BEFORE any D1 write: a failed/missing object aborts with nothing committed and
   // every copied key reclaimed, so a fork can never exist pointing at absent bytes.
   const copied = await copyObjects(c.env.GLANCE_FILES, sourceFiles, crypto.randomUUID())
@@ -875,7 +960,10 @@ sites.post('/:spaceSlug/:siteSlug/fork', requireAuth, requireControlGrant, async
         description: site.description,
         // The forker picks the tier (the fork dialog defaults its picker to the source's). Omit it
         // and the source's tier is inherited: a fork of a private site is never silently widened.
-        visibility: wantVisibility ?? site.visibility,
+        // A copy of a public page is not itself published: the forker makes that call for their own copy.
+        visibility:
+          wantVisibility ??
+          (site.visibility === 'public' ? defaultVisibility(c.env) : inheritedVisibility(c.env, site.visibility)),
         ownerId: user.id,
         forkedFrom: site.id,
       }),

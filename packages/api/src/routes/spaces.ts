@@ -1,3 +1,4 @@
+import { isOpenSignup } from '../lib/oauth'
 import { and, desc, eq, ne, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -7,6 +8,7 @@ import { checkAccess } from '../lib/access'
 import { batchAll } from '../lib/d1'
 import { siteFeedColumns, toFeedRow } from '../lib/site-feed'
 import { deleteSpaceObjects } from '../lib/storage'
+import { movedSpaces } from '../lib/moved-spaces'
 import { isValidSlug } from '../lib/slug'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
 import type { AppEnv } from '../types'
@@ -37,6 +39,15 @@ spaces.post('/', requireAuth, requireControlGrant, async (c) => {
   const name = typeof body?.name === 'string' ? body.name.trim() : ''
   if (!slug || !name) return c.json({ error: 'slug and name are required' }, 400)
   if (!isValidSlug(slug)) return c.json({ error: 'invalid slug' }, 400)
+  // A slug that belongs to a space which moved away (lib/moved-spaces.ts) is taken for good.
+  // If that list cannot be read, no name can be shown to be free: refuse instead of guessing.
+  let moved: ReadonlySet<string>
+  try {
+    moved = await movedSpaces(c.env, { fresh: true })
+  } catch {
+    return c.json({ error: 'spaces cannot be created right now' }, 503)
+  }
+  if (moved.has(slug)) return c.json({ error: 'slug already taken' }, 409)
 
   const existing = await db.select({ id: spacesTable.id }).from(spacesTable).where(eq(spacesTable.slug, slug)).limit(1)
   if (existing.length > 0) return c.json({ error: 'slug already taken' }, 409)
@@ -137,7 +148,12 @@ spaces.get('/:slug/sites', requireAuth, async (c) => {
 
   const isMember = memberRows.length > 0
   const shared = foldSharedSiteRoles(direct, viaGroup)
-  const visible = rows.filter((s) => checkAccess(s, user, isMember, shared.has(s.id)).ok)
+  // On an open-signup deploy a `public` page is for people who were given its link. It opens for
+  // any signed-in account, but it is not LISTED here to one with no other tie to it, or a space's
+  // address (a guessable handle) would be an index of everything its owner published.
+  const linkOnly = (s: (typeof rows)[number]) =>
+    (s.visibility === 'public' || s.visibility === 'team') && isOpenSignup(c.env) && !isMember && s.ownerId !== user.id && !shared.has(s.id)
+  const visible = rows.filter((s) => checkAccess(s, user, isMember, shared.has(s.id)).ok && !linkOnly(s))
   return c.json(
     visible.map((s) => ({
       ...toFeedRow(s, c.env.APP_URL),

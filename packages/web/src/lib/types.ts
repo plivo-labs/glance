@@ -1,6 +1,6 @@
 // Mirrors the API response contract (packages/api routes).
 
-export type Visibility = 'private' | 'members' | 'team'
+export type Visibility = 'private' | 'members' | 'team' | 'public'
 export type SiteStatus = 'active' | 'archived' | 'expired'
 
 export interface Me {
@@ -10,6 +10,17 @@ export interface Me {
   role: 'member' | 'superadmin'
   // True once any Bearer-authenticated CLI call landed an events row — gates the install banner.
   hasUsedCli: boolean
+  // True on a deploy that lets any verified email sign in (ALLOWED_HD "*"). Accounts there are
+  // strangers, so the UI offers no company-wide `team` tier, team feed or people directory.
+  openSignup?: boolean
+  // False on a deploy that switched the AI features off (ENABLE_AI_FEATURES): the UI then offers
+  // no TL;DR summary and no "Ask" on a selection. Absent (an older server) means on.
+  aiEnabled?: boolean
+  // True when this account may make a page `public` (open to anyone with the link, no sign-in).
+  // Absent on a deploy without a public tier, and for accounts outside the publishing domain.
+  canPublishPublic?: boolean
+  // True on a deploy that has a `public` tier at all, whoever may publish to it.
+  publicSites?: boolean
 }
 
 // GET /api/config — public first-run config driving which login options the page offers.
@@ -18,6 +29,12 @@ export interface PublicConfig {
   // Provider label for the generic OIDC button ("Okta"); null when OIDC is not configured.
   oidcName: string | null
   bootstrapAvailable: boolean
+  // True when any verified email may sign in, not just one company's accounts.
+  openSignup?: boolean
+  // Optional links the deploy wants shown under the sign-in buttons; null/absent → not shown.
+  privacyUrl?: string | null
+  termsUrl?: string | null
+  acceptableUseUrl?: string | null
 }
 
 export interface SpaceSummary {
@@ -99,6 +116,9 @@ export interface ViewerSite {
   // The file the root URL serves (single-file site → that file; else 'index.html'; else '').
   // Lets the viewer pick the audio player at a site's root, not only at its explicit file path.
   indexPath: string
+  // True when the server answered a signed-out visitor (a `public` page): the page only, and no
+  // request that needs an account will be answered.
+  anonymous?: boolean
 }
 
 export interface UserLite {

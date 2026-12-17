@@ -51,7 +51,11 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
   // this middleware), so FCP is unaffected.
   const user = await getUserById(c.get('db'), credential.user.id)
   if (!user) return c.json({ error: 'unauthorized' }, 401)
-  c.set('user', user)
+  // The one thing kept from the snapshot: the mark that this sign-in proved the mailbox (see
+  // routes/auth.ts mailboxMark). It is not a column, and it holds only for the address it was
+  // given for, so an account whose address changed since loses it.
+  const proven = credential.user.mailboxProven === true && credential.user.email.toLowerCase() === user.email.toLowerCase()
+  c.set('user', proven ? { ...user, mailboxProven: true } : user)
   c.set('credential', credential)
   // Tag the credential for usage analytics. The CLI sends a Bearer token and never a cookie;
   // browsers always carry the cookie. Session cookie wins (mirrors readSessionOrBearer), so a

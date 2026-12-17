@@ -1,15 +1,26 @@
 import { CodeChallengeMethod, decodeIdToken, generateCodeVerifier, generateState } from 'arctic'
-import { and, eq, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie'
-import { events, users } from '../db/schema'
+import { events, sites as sitesTable, users } from '../db/schema'
 import { bootstrapSuperadminByEmail, createPersonalSpace, superadminStatus, toSessionUser } from '../db/repo'
 import { NEWEST_RELEASE_DATE } from '../whats-new/catalog'
 import { requireAuth } from '../middleware/auth'
+import { isAiEnabled } from '../lib/ai'
+import { canPublishPublicly, publicSitesEnabled } from '../lib/public-sites'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
-import { createGoogle, isGoogleEnabled, OAUTH_SCOPES } from '../lib/oauth'
+import { MovedSpacesUnavailable, movedSpaces } from '../lib/moved-spaces'
+import {
+  acceptedGoogleEmail,
+  createGoogle,
+  googleProvesMailbox,
+  isGoogleEnabled,
+  isOpenSignup,
+  OAUTH_SCOPES,
+} from '../lib/oauth'
+import { envText } from '../lib/env'
 import {
   acceptedOidcEmail,
   createOidc,
@@ -114,7 +125,8 @@ auth.get('/google', async (c) => {
   if (!isGoogleEnabled(c.env)) return c.notFound()
   return beginOauth(c, 'google', (state, codeVerifier) => {
     const url = createGoogle(c.env).createAuthorizationURL(state, codeVerifier, OAUTH_SCOPES)
-    url.searchParams.set('hd', c.env.ALLOWED_HD) // UX hint only; the hd claim is verified server-side
+    // UX hint only; the hd claim is verified server-side. Open signup has no domain to hint.
+    if (!isOpenSignup(c.env)) url.searchParams.set('hd', c.env.ALLOWED_HD)
     return url
   })
 })
@@ -132,11 +144,9 @@ auth.get('/callback', async (c) => {
     return c.redirect('/login?error=exchange')
   }
 
-  // Hard gate: trust the SIGNED hd claim, not the request param.
-  const email = claims.email?.toLowerCase() ?? ''
-  if (claims.hd !== c.env.ALLOWED_HD || !claims.email_verified || !email.endsWith(`@${c.env.ALLOWED_HD}`)) {
-    return c.redirect('/login?error=denied')
-  }
+  // Hard gate: trust the SIGNED claims, not the request param.
+  const email = acceptedGoogleEmail(c.env, claims)
+  if (!email) return c.redirect('/login?error=denied')
 
   const db = c.get('db')
   const user = await signingIn(c, () => findOrCreateIdentity(db, c.env, 'google', claims, email))
@@ -234,7 +244,15 @@ auth.get('/me', requireAuth, async (c) => {
     .from(events)
     .where(and(eq(events.type, 'cli'), eq(events.userId, user.id)))
     .limit(1)
-  return c.json({ ...user, hasUsedCli: used.length > 0 })
+  return c.json({
+    ...user,
+    hasUsedCli: used.length > 0,
+    openSignup: isOpenSignup(c.env),
+    aiEnabled: isAiEnabled(c.env),
+    // Only sent where it is true, so a deploy without a public tier answers exactly as before.
+    ...(publicSitesEnabled(c.env) ? { publicSites: true } : {}),
+    ...(canPublishPublicly(c.env, user) ? { canPublishPublic: true } : {}),
+  })
 })
 
 // DEV ONLY: skip Google OAuth for local browser testing. Hard-gated to a localhost
@@ -247,7 +265,9 @@ auth.post('/dev-login', async (c) => {
     user = await findOrCreateUser(
       c.get('db'),
       c.env,
-      { sub: `dev-${email}`, email, email_verified: true, name: 'Dev User', hd: c.env.ALLOWED_HD },
+      // `hd` as a Workspace account of the address's own domain would carry it (the superadmin match
+      // on an open-signup deploy asks for that).
+      { sub: `dev-${email}`, email, email_verified: true, name: 'Dev User', hd: email.slice(email.lastIndexOf('@') + 1) },
       email,
     )
   } catch (err) {
@@ -293,7 +313,13 @@ auth.post('/bootstrap', async (c) => {
   // Session (KV) is confirmed before the run is marked "done"; the flag is set only AFTER a
   // successful mint, so a KV failure mid-way leaves it unset and the (anti-lockout) decision
   // lets a retry recover without re-locking the deploy. Once set, bootstrap is one-shot (410).
-  const user = await bootstrapSuperadminByEmail(db, c.env.SUPERADMIN_EMAIL, null, NEWEST_RELEASE_DATE)
+  const user = await bootstrapSuperadminByEmail(
+    db,
+    c.env.SUPERADMIN_EMAIL,
+    null,
+    NEWEST_RELEASE_DATE,
+    await movedSpaces(c.env, { fresh: true }),
+  )
   await createSession(c, user)
   await c.env.GLANCE_SESSIONS.put(BOOTSTRAP_COMPLETE_KEY, '1')
   return c.json({ ok: true, user })
@@ -414,9 +440,10 @@ export function findOrCreateUser(
 }
 
 /** A sign-in the identity rules refuse. `link` = this verified email already belongs to another
- *  identity; `sso` = the account's access is managed by a provider that must sign it in. */
+ *  identity; `sso` = the account's access is managed by a provider that must sign it in; `closed` =
+ *  the deploy is not ready to take new accounts (see `assertOpenForSignup`). */
 export class SignInRefused extends Error {
-  constructor(readonly reason: 'link' | 'sso') {
+  constructor(readonly reason: 'link' | 'sso' | 'closed') {
     super(`sign-in refused: ${reason}`)
   }
 }
@@ -427,8 +454,39 @@ async function signingIn(c: Context<AppEnv>, create: () => Promise<SessionUser>)
     return await create()
   } catch (err) {
     if (err instanceof SignInRefused) return c.redirect(`/login?error=${err.reason}`)
+    // The reserved-names list could not be read, so no personal space can be handed out.
+    if (err instanceof MovedSpacesUnavailable) return c.redirect('/login?error=closed')
     throw err
   }
+}
+
+/** A deploy that opens sign-up must not still hold `team` sites: that tier means "everyone signed
+ *  in", which was the company and is about to be anyone. Nothing can store it once sign-up is open,
+ *  so the only way rows exist is a deploy switched over with them. Until the operator moves them
+ *  (DEPLOY.md), no NEW account is created; the people who were already here sign in as before. */
+async function assertOpenForSignup(db: AppEnv['Variables']['db'], env: Bindings): Promise<void> {
+  if (!isOpenSignup(env)) return
+  // Every status is named so the (status, visibility, updatedAt) index answers this without a scan.
+  const leftover = await db
+    .select({ id: sitesTable.id })
+    .from(sitesTable)
+    .where(and(inArray(sitesTable.status, ['active', 'archived', 'expired']), eq(sitesTable.visibility, 'team')))
+    .limit(1)
+  if (leftover.length > 0) throw new SignInRefused('closed')
+}
+
+/** The mark a session carries when sign-in showed the holder controls the mailbox today: the
+ *  provider is the deploy's own (OIDC), or Google vouched for it (googleProvesMailbox). Only an
+ *  open-signup deploy needs it (a single-domain one required `hd` to get in), so only there is it
+ *  set, and what reads it (lib/public-sites.ts) fails closed without it. */
+function mailboxMark(
+  env: Bindings,
+  provider: OauthProvider,
+  claims: { hd?: string },
+  email: string,
+): { mailboxProven?: true } {
+  if (!isOpenSignup(env)) return {}
+  return provider === 'oidc' || googleProvesMailbox(env, claims, email) ? { mailboxProven: true } : {}
 }
 
 /** Signs in the user whose stored subject is `claims.sub`, else the account with this (verified)
@@ -438,7 +496,7 @@ async function findOrCreateIdentity(
   db: AppEnv['Variables']['db'],
   env: Bindings,
   provider: OauthProvider,
-  claims: { sub: string; name?: string; picture?: string },
+  claims: { sub: string; name?: string; picture?: string; hd?: string },
   email: string,
 ): Promise<SessionUser> {
   const subject = provider === 'oidc' ? oidcSubjectKey(env.OIDC_ISSUER as string, claims.sub) : claims.sub
@@ -449,6 +507,15 @@ async function findOrCreateIdentity(
   if (!existing) {
     existing = (await db.select().from(users).where(eq(users.email, email)).limit(1))[0]
     if (existing) assertAdoptable(provider, env, existing)
+    // This identity is new to the deploy, so the email is all that ties it to anything. Two things
+    // an email match would hand over are privileged: the superadmin address, and an account that
+    // already exists as a superadmin or under the OIDC provider. On an open-signup deploy Google is
+    // not asked for `hd`, so those need the mailbox proven (see googleProvesMailbox).
+    const privileged =
+      email === envText(env.SUPERADMIN_EMAIL).toLowerCase() ||
+      existing?.role === 'superadmin' ||
+      (existing !== undefined && existing.oidcSub !== null)
+    if (provider === 'google' && privileged && !googleProvesMailbox(env, claims, email)) throw new SignInRefused('link')
   }
   // Group membership and the admin role are written only by an OIDC sign-in, so while that sync is
   // on, a Google session would outlive access the provider already revoked. Make the provider's
@@ -470,9 +537,19 @@ async function findOrCreateIdentity(
       .where(and(eq(users.id, existing.id), or(isNull(subjectColumn), eq(subjectColumn, subject))))
       .returning({ id: users.id })
     if (updated.length === 0) throw new SignInRefused('link')
-    return toSessionUser({ ...existing, name })
+    // The proof is about the address the provider vouches for TODAY. The row keeps the address it
+    // was created with, and that is the one publishing rights are read from, so the mark is given
+    // only when the two are the same: an identity whose address has since changed proves nothing
+    // about the old one.
+    const sameAddress = email === existing.email.toLowerCase()
+    return { ...toSessionUser({ ...existing, name }), ...(sameAddress ? mailboxMark(env, provider, claims, email) : {}) }
   }
 
+  await assertOpenForSignup(db, env)
+
+  // Read BEFORE the insert: if this fails, no row exists yet and the next sign-in starts over. Read
+  // after it, a failure would leave an account the `existing` branch above accepts with no space.
+  const reserved = await movedSpaces(env, { fresh: true })
   const id = crypto.randomUUID()
   const role = email === env.SUPERADMIN_EMAIL.toLowerCase() ? 'superadmin' : 'member'
   // New signups start caught up on release notes (watermark = newest), so they don't land on an
@@ -486,8 +563,8 @@ async function findOrCreateIdentity(
     role,
     lastSeenReleaseAt: NEWEST_RELEASE_DATE,
   })
-  await createPersonalSpace(db, id, email)
-  return { id, email, name: claims.name ?? null, role }
+  await createPersonalSpace(db, id, email, reserved)
+  return { id, email, name: claims.name ?? null, role, ...mailboxMark(env, provider, claims, email) }
 }
 
 /** The rules for adopting an existing row by its (provider-verified) email, i.e. linking a second

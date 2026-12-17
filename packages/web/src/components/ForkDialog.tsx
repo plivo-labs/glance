@@ -15,6 +15,7 @@ import { Label } from '@/components/ui/label'
 import { MountSensor } from '@/components/ui/mount-sensor'
 import { Spinner } from '@/components/states'
 import { VisibilityMenu } from '@/components/visibility'
+import { useOpenSignup } from '@/lib/openSignup'
 
 type ForkSource = { spaceSlug: string; siteSlug: string; title: string | null; visibility: Visibility }
 
@@ -38,7 +39,11 @@ export function ForkDialog({
 }) {
   const { fork, forking } = useForkSite(site)
   const [name, setName] = useState(() => forkName(site))
-  const [visibility, setVisibility] = useState<Visibility>(site.visibility)
+  // A copy of a public page starts at the deploy's default tier, never public: publishing the copy
+  // is its own decision, made through the picker (which asks before going public).
+  const openSignup = useOpenSignup()
+  const startTier: Visibility = site.visibility === 'public' ? (openSignup ? 'private' : 'team') : site.visibility
+  const [visibility, setVisibility] = useState<Visibility>(startTier)
   const slug = forkSlug(name)
   const nameId = `fork-${site.spaceSlug}-${site.siteSlug}`
 
@@ -47,8 +52,8 @@ export function ForkDialog({
   // back on every keystroke (cf. RenameDialog in SitesTable).
   const seed = useCallback(() => {
     setName(forkName(site))
-    setVisibility(site.visibility)
-  }, [site])
+    setVisibility(startTier)
+  }, [site, startTier])
 
   async function confirm() {
     if (await fork({ title: name, visibility })) onOpenChange(false)

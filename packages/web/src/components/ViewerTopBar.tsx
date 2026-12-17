@@ -1,3 +1,4 @@
+import { useAiFeatures } from '@/lib/aiFeatures'
 import { AlignLeft, ChartColumn, ChevronRight, Command, Download, FileCode, FileText, GitFork, History, Menu, MessageSquare, Share2, Sparkles, Star } from 'lucide-react'
 import { type ReactNode, Suspense, lazy, useEffect, useState } from 'react'
 import { Link } from 'react-router'
@@ -82,6 +83,7 @@ export function ViewerTopBar({
   onViewTheme?: (slug: string | null) => void
 }) {
   const [summaryOpen, setSummaryOpen] = useState(false)
+  const aiFeatures = useAiFeatures()
   const [shareOpen, setShareOpen] = useState(false)
   const [insightsOpen, setInsightsOpen] = useState(false)
   const [forkOpen, setForkOpen] = useState(false)
@@ -240,10 +242,12 @@ export function ViewerTopBar({
               <GitFork />
               Fork
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setSummaryOpen(true)}>
-              <Sparkles />
-              TL;DR
-            </DropdownMenuItem>
+            {aiFeatures && (
+              <DropdownMenuItem onSelect={() => setSummaryOpen(true)}>
+                <Sparkles />
+                TL;DR
+              </DropdownMenuItem>
+            )}
             {onDownload &&
               DOWNLOAD_FORMATS.map(({ format, label }) => (
                 <DropdownMenuItem

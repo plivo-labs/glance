@@ -1,6 +1,6 @@
 import { OAuth2Client } from 'arctic'
 import type { Bindings } from '../types'
-import { OAUTH_SCOPES } from './oauth'
+import { isAllowedEmailDomain, OAUTH_SCOPES } from './oauth'
 
 export interface OidcEndpoints {
   issuer: string
@@ -141,7 +141,7 @@ export function acceptedOidcEmail(
   if (typeof claims.sub !== 'string' || claims.sub === '') return { refused: 'missing subject' }
   const email = typeof claims.email === 'string' ? claims.email.toLowerCase() : ''
   if (claims.email_verified !== true) return { refused: 'email not verified' }
-  if (!email.endsWith(`@${env.ALLOWED_HD.toLowerCase()}`)) return { refused: 'email outside ALLOWED_HD' }
+  if (!isAllowedEmailDomain(env, email)) return { refused: 'email outside ALLOWED_HD' }
   return { email }
 }
 

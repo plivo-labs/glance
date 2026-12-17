@@ -1,3 +1,4 @@
+import { publishingBlocked } from '../lib/content-origin'
 import { and, eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { NewFileRow } from '../db/schema'
@@ -7,9 +8,10 @@ import { canReplace } from '../lib/access'
 import { fireAndForget } from '../lib/events'
 import { isLapsed, parseExpiry } from '../lib/expiry'
 import { capTitle, extractHtmlMeta, NO_META, pickEntry } from '../lib/extract'
+import { storageAllows } from '../lib/quota'
 import { isValidSlug } from '../lib/slug'
 import { deleteKeys, MAX_FILE_BYTES, sanitizePath } from '../lib/storage'
-import { isVisibility, normalizeVisibility } from '../lib/visibility'
+import { defaultVisibility, isVisibility, writableVisibility } from '../lib/visibility'
 import { isTheme, normalizeTheme } from '../themes/registry'
 import { requireAuth, requireControlGrant } from '../middleware/auth'
 import type { AppEnv } from '../types'
@@ -40,6 +42,9 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     if (!success) return c.json({ error: 'rate limited' }, 429)
   }
 
+  const blocked = publishingBlocked(c.env)
+  if (blocked) return c.json({ error: blocked }, 503)
+
   const user = c.get('user')
   const db = c.get('db')
   const { spaceSlug, siteSlug } = c.req.param()
@@ -54,11 +59,11 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
 
   const form = await c.req.formData()
   const rawVisibility = form.get('visibility')
-  // Whether the caller explicitly sent a visibility field. CREATE defaults it to 'team'; REPLACE
+  // Whether the caller explicitly sent a visibility field. CREATE defaults it (`defaultVisibility`); REPLACE
   // only touches sites.visibility when it was explicitly provided (else replace keeps the existing
   // tier), so the two cases must stay distinguishable — `|| 'team'` alone can't tell them apart.
   const hasVisibility = typeof rawVisibility === 'string' && rawVisibility !== ''
-  const visibility = normalizeVisibility(rawVisibility || 'team')
+  const visibility = writableVisibility(c.env, rawVisibility || defaultVisibility(c.env), user)
   // Optional design theme, mirroring visibility's create/replace split: CREATE applies it (absent →
   // default); REPLACE only touches sites.theme when the field was explicitly sent, so an agent's
   // plain redeploy never strips a theme picked in the UI. 'default'/'none'/'' explicitly CLEARS it
@@ -136,6 +141,7 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
         id: sites.id,
         ownerId: sites.ownerId,
         contentVersion: sites.contentVersion,
+        visibility: sites.visibility,
         status: sites.status,
         expiresAt: sites.expiresAt,
       })
@@ -207,6 +213,18 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     }
     oldKeys = existingFileRows.map((r) => r.storageKey)
   }
+
+  // Per-account storage cap (lib/quota.ts), before any R2 write. Counted against the site's OWNER;
+  // the site being replaced is left out because this upload swaps its bytes for the new ones.
+  const quota = await storageAllows(
+    c.env,
+    db,
+    existing?.ownerId ?? user.id,
+    items.reduce((sum, { file }) => sum + file.size, 0),
+    existing?.id,
+    user.id,
+  )
+  if (!quota.ok) return c.json(quota.body, 413)
 
   // Plan every object under a fresh prefix. Build the rows first so the R2 keys are known BEFORE
   // any write — an over-long key is rejected up front (R2 caps keys at 1024 bytes) rather than
@@ -299,7 +317,7 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
           slug: siteSlug,
           title: title ?? derivedTitle,
           description,
-          visibility: isVisibility(visibility) ? visibility : 'team',
+          visibility: isVisibility(visibility) ? visibility : defaultVisibility(c.env),
           theme,
           expiresAt,
           ownerId: user.id,
@@ -389,5 +407,15 @@ upload.post('/:spaceSlug/:siteSlug', requireAuth, requireControlGrant, async (c)
     fileCount: newRows.length,
     contentVersion: newVersion,
     expiresAt: nextExpiresAt,
+    // The tier the site is on after this upload, which is not always the one asked for (`public`
+    // from an account that may not publish, `team` on an open-signup deploy). Lets a client say so.
+    visibility: isCreate
+      ? isVisibility(visibility)
+        ? visibility
+        : defaultVisibility(c.env)
+      : // A replace changes the tier only for the owner, and only when one was sent (see the swap).
+        hasVisibility && isVisibility(visibility) && !actingAsEditor
+        ? visibility
+        : existing.visibility,
   })
 })

@@ -6,7 +6,7 @@ import { ANNOTATE_CSS, ANNOTATE_JS, ANNOTATE_VERSION } from './annotate/bundle'
 import { GLANCE_DB_JS, GLANCE_DB_VERSION } from './glancedb/bundle'
 import { type NewEvent, files, sites, spaces } from './db/schema'
 import { fireAndForget, recordEvent } from './lib/events'
-import { checkAccess } from './lib/access'
+import { anonymousAccess, checkAccess } from './lib/access'
 import { escapeHtml, markdown } from './lib/markdown'
 import { contentType } from './lib/mime'
 import { type CacheLike, IMMUTABLE, readFullObject } from './lib/object-read'
@@ -17,6 +17,8 @@ import { fetchAccessFacts, isSharedFromFacts, resolveSite } from './lib/site-acc
 import { THEME_CSS, THEMES_VERSION } from './themes/css'
 import { THEME_FONTS } from './themes/fonts'
 import { verifyToken } from './lib/token'
+import { ANONYMOUS_VIEWER, publicSitesEnabled } from './lib/public-sites'
+import { hostBoundScope, perSiteOrigins, servesSite, sharedContentOrigin } from './lib/content-origin'
 import type { Bindings } from './types'
 
 // Re-exported so cache-key consumers (tests) keep a single import site next to the route.
@@ -40,8 +42,11 @@ app.onError(onError)
 // 'first-unconstrained': every read may hit the nearest replica. Replica lag on this origin is
 // an accepted posture — a just-uploaded site can already miss transiently (404s are no-store,
 // see notFound), and share revocation propagating within seconds matches KV session semantics.
-function getDb(c: Ctx): DrizzleD1Database {
-  return c.get('db') ?? sessionDb(c.env.GLANCE_DB, 'first-unconstrained')
+// The exception is a signed-out visitor ('first-primary'): nothing but the row's current tier
+// stands between them and the page, so "made private a moment ago" must not be answered from a
+// replica that has not heard yet.
+function getDb(c: Ctx, anchor: 'first-unconstrained' | 'first-primary' = 'first-unconstrained'): DrizzleD1Database {
+  return c.get('db') ?? sessionDb(c.env.GLANCE_DB, anchor)
 }
 
 // The edge cache for full-200 object reads. In the Workers runtime this is the global
@@ -118,6 +123,8 @@ app.get('/_glance/og/:space/:site{[a-z0-9-]+\\.png}', async (c) => {
   const siteSlug = c.req.param('site').replace(/\.png$/, '')
   const verified = await verifyOgSig(c.env.CONTENT_TOKEN_SECRET, spaceSlug, siteSlug, c.req.query('sig') ?? '')
   if (!verified) return notFound(c)
+  // With per-site origins the card belongs to no site's host; it is served on the shared one only.
+  if (perSiteOrigins(c.env) && new URL(c.req.url).origin.toLowerCase() !== sharedContentOrigin(c.env)) return notFound(c)
 
   const site = await resolveSite(getDb(c), spaceSlug, siteSlug)
   // A signed URL outlives the site it was minted for — deleted or archived sites stop serving.
@@ -137,18 +144,36 @@ app.get('/_glance/og/:space/:site{[a-z0-9-]+\\.png}', async (c) => {
 // or tightened visibility blocks serving immediately — not just at the next mint.
 app.get('/_t/:token/:space/:site/*', async (c) => {
   const { token, space, site } = c.req.param()
-  const userId = await verifyToken(c.env.CONTENT_TOKEN_SECRET, `${space}/${site}`, token)
+  // A token is signed either for the site alone (one shared content origin) or for the site ON ONE
+  // HOST (per-site origins, lib/content-origin.ts). The second kind verifies only against the host
+  // this request came in on, so it is useless on any other site's origin even if this worker was
+  // never told about the wildcard.
+  const userId =
+    (await verifyToken(c.env.CONTENT_TOKEN_SECRET, `${space}/${site}`, token)) ??
+    (await verifyToken(c.env.CONTENT_TOKEN_SECRET, hostBoundScope(c.req.url, space, site), token))
   if (!userId) return c.text('Invalid or expired link', 403)
-  return serve(c, space, site, restOf(c.req.url, 4), userId)
+  if (userId !== ANONYMOUS_VIEWER) return serve(c, space, site, restOf(c.req.url, 4), userId)
+  // A signed-out visitor's token (minted only for a public site, only where the deploy has that
+  // tier). The setting is checked again HERE, not only at mint: turning the tier off must stop a
+  // link that was handed out a minute ago, so this worker needs PUBLIC_SITES_DOMAIN as well.
+  if (!publicSitesEnabled(c.env)) return c.text('Forbidden', 403)
+  // Served while the site is still public, and kept out of search indexes: the address carries a
+  // token that expires, so an indexed copy would only ever be a dead link.
+  const res = await serve(c, space, site, restOf(c.req.url, 4), null, true)
+  const out = new Response(res.body, res)
+  out.headers.set('x-robots-tag', 'noindex, nofollow')
+  return out
 })
 
-// Untokened path: there is no public tier, so an anonymous request can never be authorized.
+// Untokened path: never authorized. Even a public site is reached through a token the API mints.
 // Kept so the URL shape still resolves (serve → 403) rather than 404ing the route. Path: /<space>/<site>/<rest>
 app.get('/:space/:site/*', (c) => serve(c, c.req.param('space'), c.req.param('site'), restOf(c.req.url, 2), null))
 
-// `userId` is the token-bound viewer for gated requests, or null for public requests.
-async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, userId: string | null): Promise<Response> {
-  const db = getDb(c)
+// `userId` is the token-bound viewer for gated requests. null is a request with no account behind
+// it: untokened (always refused), or — with `anonymous` — a signed-out visitor's token, which
+// reaches a `public` site and gets the page only (no annotate client, no glance.db, no raw source).
+async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, userId: string | null, anonymous = false): Promise<Response> {
+  const db = getDb(c, anonymous ? 'first-primary' : 'first-unconstrained')
   const reqPath = normalizePath(rest)
   const cols = { path: files.path, storageKey: files.storageKey, mimeType: files.mimeType, size: files.size, etag: files.etag }
   // ONE D1 round trip: the slug-keyed access facts (site / user / membership / shares) plus the
@@ -180,9 +205,13 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
 
   const siteRow = facts.site
   if (!siteRow) return notFound(c)
+  // Per-site origins (lib/content-origin.ts): a site answers on its own host only. Asked for on
+  // another site's host it does not exist, so one site's origin can never be made to hold
+  // another site's page, whatever token the address carries.
+  if (!servesSite(c.env, c.req.url, siteRow.id)) return notFound(c)
 
-  if (userId === null) {
-    // Untokened request: no public tier exists, so anonymous access is never allowed.
+  if (userId === null && !anonymous) {
+    // Untokened request: never allowed, public tier or not — a visitor's token comes from the API.
     return c.text('Forbidden', 403)
   }
   // Gated path: the token-bound user was re-read live in the batch; a deleted user fails closed
@@ -190,8 +219,10 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   // checkAccess the data plane uses — both surfaces enforce the SAME rules, role included: a
   // superadmin reads this site only if the tiers admit them. The archive decision lives THERE
   // (410), so it stays one rule rather than a blanket early 410 here.
-  if (!facts.user) return c.text('Forbidden', 403)
-  const access = checkAccess(siteRow, facts.user, facts.isMember, isSharedFromFacts(facts))
+  if (userId !== null && !facts.user) return c.text('Forbidden', 403)
+  const access = facts.user
+    ? checkAccess(siteRow, facts.user, facts.isMember, isSharedFromFacts(facts))
+    : anonymousAccess(siteRow)
   if (!access.ok) {
     if (access.status === 410) return c.text(access.reason === 'expired' ? 'This site has expired' : 'This site has been archived', 410)
     return c.text('Forbidden', access.status)
@@ -210,7 +241,9 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
     if (dir === '' && all.length === 1) {
       file = all[0]
     } else {
-      const here = all.map((f) => f.path).filter((p) => p.startsWith(dir))
+      // A listing is a file manifest by another name, and a visitor gets none: for them a folder
+      // without an index is simply not found.
+      const here = anonymous ? [] : all.map((f) => f.path).filter((p) => p.startsWith(dir))
       if (here.length > 0) return directoryListing(c, `${spaceSlug}/${siteSlug}`, here, dir)
     }
   }
@@ -229,10 +262,15 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   const themeHref = themeHrefFor(siteRow.theme)
   // Usage analytics: count this as a viewer hit only for actual page loads (HTML + rendered
   // markdown), not every CSS/JS/image sub-resource — otherwise one navigation inflates to many.
-  // userId is guaranteed non-null here (anonymous requests 403'd above), so every view is
-  // attributable to a known team member: exact unique-viewer counts, no IP hashing needed.
+  // Every counted view is attributable to a known account: exact unique-viewer counts, no IP
+  // hashing needed. A signed-out visitor's view of a public site is therefore not counted at all.
   const view = () =>
-    trackView(c, db, { type: 'view', action: path, userId, siteId: siteRow.id, siteLabel: `${spaceSlug}/${siteSlug}` })
+    userId === null
+      ? Promise.resolve()
+      : trackView(c, db, { type: 'view', action: path, userId, siteId: siteRow.id, siteLabel: `${spaceSlug}/${siteSlug}` })
+  // The annotate client and the glance.db SDK talk to the app as the signed-in viewer, and raw
+  // mode is the pull-and-redeploy payload: none of them exists for a visitor.
+  const wantsAnnotate = !anonymous && c.req.query('glance_annotate') === '1'
 
   // Raw source mode (`glance read --pull`): stream the stored bytes verbatim — NO markdown render,
   // NO annotate injection, NOT counted as a view, and NEVER through the cache (a pull must always
@@ -240,7 +278,7 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   // `.md` source (the default path renders it to HTML) so a pull → deploy round-trip is
   // byte-identical. Already token-gated above; served as text/plain + nosniff so a browser can't
   // be tricked into executing pulled bytes.
-  if (c.req.query('raw') === '1') {
+  if (!anonymous && c.req.query('raw') === '1') {
     const object = await c.env.GLANCE_FILES.get(storageKey)
     if (!object) return notFound(c)
     return new Response(object.body, {
@@ -268,8 +306,7 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
     // CSP forbids scripts outright, so the injected pair runs under a PER-RESPONSE nonce: our two
     // tags are admitted by name and nothing else is (raw HTML in the source is escaped anyway).
     // Nonce'd bytes differ per request, hence no-store and no ETag.
-    const annotate = c.req.query('glance_annotate') === '1'
-    const nonce = annotate ? crypto.randomUUID().replace(/-/g, '') : null
+    const nonce = wantsAnnotate ? crypto.randomUUID().replace(/-/g, '') : null
     const doc = nonce
       ? injectAnnotate(renderMarkdownDoc(path, html), { siteId: siteRow.id, filePath: path, appOrigin: c.env.APP_URL }, nonce)
       : renderMarkdownDoc(path, html)
@@ -277,7 +314,8 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
       'content-security-policy': markdownCsp(frameAncestors, nonce, themeHref !== null),
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
-      ...(nonce ? { 'cache-control': 'no-store' } : {}),
+      // A visitor's copy must not outlive the page being public in any cache on the way.
+      ...(nonce ? { 'cache-control': 'no-store' } : anonymous ? { 'cache-control': 'private, no-cache' } : {}),
     })
     return transformServedHtml(res, selfOrigin, themeHref)
   }
@@ -288,7 +326,7 @@ async function serve(c: Ctx, spaceSlug: string, siteSlug: string, rest: string, 
   // (anonymous requests 403 above), so the flag always applies to an authed viewer. The RAW
   // bytes come through the cache layer (immutable full read); the INJECTED bytes change per
   // request, so the response DROPS the ETag and is never cached.
-  if (c.req.query('glance_annotate') === '1' && isHtml) {
+  if (wantsAnnotate && isHtml) {
     const read = await readStoredObject(c, storageKey, mime)
     if (!read) return notFound(c)
     await view()

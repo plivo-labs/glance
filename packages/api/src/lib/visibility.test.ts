@@ -16,12 +16,13 @@ describe('normalizeVisibility', () => {
 })
 
 describe('isVisibility', () => {
-  test('accepts the three current tiers', () => {
-    for (const v of ['private', 'members', 'team']) expect(isVisibility(v)).toBe(true)
+  test('accepts the stored tiers', () => {
+    for (const v of ['private', 'members', 'team', 'public']) expect(isVisibility(v)).toBe(true)
   })
-  test('rejects the legacy `group`/`public` (must be normalized first) and junk', () => {
+  // `public` is a stored tier on a deploy that turned it on, so it is a valid VALUE. Whether a
+  // request may write it is decided before this, by writableVisibility (see public-sites.test.ts).
+  test('rejects the legacy `group` (must be normalized first) and junk', () => {
     expect(isVisibility('group')).toBe(false)
-    expect(isVisibility('public')).toBe(false)
     expect(isVisibility('')).toBe(false)
     expect(isVisibility(undefined)).toBe(false)
   })

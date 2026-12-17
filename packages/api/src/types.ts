@@ -87,11 +87,32 @@ export interface Bindings {
   // serves mutations: the change_log is written either way, only the live push is skipped.
   SITE_ROOM?: DurableObjectNamespace
   APP_URL: string
+  // One origin for every site, or "https://*.base" for an origin per site (lib/content-origin.ts;
+  // the content worker then needs this var too).
   CONTENT_URL: string
   ALLOWED_HD: string
   SUPERADMIN_EMAIL: string
   // Optional maintenance switch: "1" → writes and login return 503 + Retry-After (see index.ts).
   WRITE_FREEZE?: string
+  // Optional: "0" / "false" / "off" switches the AI features off (summaries, ask, voice
+  // transcripts) even where the AI binding exists. Unset → on. See lib/ai.ts.
+  ENABLE_AI_FEATURES?: string
+  // Optional per-account cap, in megabytes, on the site files one user's sites may hold. Unset →
+  // no cap. See lib/quota.ts.
+  USER_STORAGE_LIMIT_MB?: string
+  // Optional: the origin that spaces which used to live on this address moved to. With it set,
+  // the slugs listed under the `moved_spaces` KV key redirect there and cannot be taken here.
+  // See lib/moved-spaces.ts.
+  MOVED_SPACES_ORIGIN?: string
+  // Optional links shown on the login page. Each must be an http(s) URL; unset → not shown.
+  PRIVACY_URL?: string
+  TERMS_URL?: string
+  ACCEPTABLE_USE_URL?: string
+  // Optional: who may make a site `public` (open to anyone with the link, no sign-in): an email
+  // domain, or "*" for every account. Unset → there is no public tier. See lib/public-sites.ts.
+  PUBLIC_SITES_DOMAIN?: string
+  // Optional per-address limit on signed-out requests for a public site's metadata.
+  PUBLIC_VIEW_LIMITER?: RateLimit
 }
 
 /** The minimal user identity stored in KV and attached to the request context. */
@@ -100,6 +121,9 @@ export interface SessionUser {
   email: string
   name: string | null
   role: 'member' | 'superadmin'
+  // Set at sign-in on an open-signup deploy when the provider showed the holder controls the
+  // mailbox today (routes/auth.ts mailboxMark). Absent everywhere else.
+  mailboxProven?: true
 }
 
 // HOW the caller authenticated, resolved by readCredential (see lib/session.ts) and attached to

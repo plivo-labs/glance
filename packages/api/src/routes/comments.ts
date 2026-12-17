@@ -1,6 +1,8 @@
+import { isOpenSignup } from '../lib/oauth'
 import { and, eq } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import type { BatchItem, BatchResponse } from 'drizzle-orm/batch'
+import { aiBinding } from '../lib/ai'
 import { type ElementAnchor, type StoredTextContext, normalizeText, parseElementAnchor, parseTextContext } from '../lib/anchor'
 import {
   addComment,
@@ -217,7 +219,7 @@ async function notifyForComment(
           : []
         let mentionRecipients: string[] = []
         if (requested.length > 0) {
-          const allowed = new Set((await listMentionableUsers(db, site, callerId)).map((u) => u.id))
+          const allowed = new Set((await listMentionableUsers(db, site, callerId, isOpenSignup(c.env))).map((u) => u.id))
           mentionRecipients = requested.filter((id) => allowed.has(id))
         }
 
@@ -418,7 +420,7 @@ async function ingestVoiceComment(
   // Transcription (a Workers-AI round trip) and the R2 put both need only `bytes` and neither
   // depends on the other — run them together so the AI latency doesn't stack on the upload latency.
   const [transcript] = await Promise.all([
-    transcribeVoice(c.env.AI, bytes),
+    transcribeVoice(aiBinding(c.env), bytes),
     c.env.GLANCE_FILES.put(audioKey, bytes, { httpMetadata: { contentType: EXT_MIME[ext] } }),
   ])
   // Best-effort transcript is the stored body so the CLI/agent review loop reads it as text. The
@@ -469,7 +471,7 @@ comments.get('/:space/:site/comments', async (c) => {
 comments.get('/:space/:site/mentionable', async (c) => {
   const gate = await gated(c)
   if (gate instanceof Response) return gate
-  return c.json(await listMentionableUsers(c.get('db'), gate.site, c.get('user').id))
+  return c.json(await listMentionableUsers(c.get('db'), gate.site, c.get('user').id, isOpenSignup(c.env)))
 })
 
 // GET — stream a voice comment's audio. S9c: the access facts, the comment, and its thread

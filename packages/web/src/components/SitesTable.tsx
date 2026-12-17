@@ -3,6 +3,7 @@ import { useRevalidator } from 'react-router'
 import { Copy, FolderInput, GitFork, MoreVertical, Pencil, Share2, Sparkles, Timer, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { useAiFeatures } from '@/lib/aiFeatures'
 import { ForkDialog } from '@/components/ForkDialog'
 import { ShareDialog } from '@/components/ShareDialog'
 import { SummarySheet } from '@/components/SummarySheet'
@@ -121,6 +122,7 @@ async function patchExpiry(spaceSlug: string, siteSlug: string, expires: string)
 function OwnerActions({ site }: { site: SiteSummary }) {
   const revalidator = useRevalidator()
   const [dialog, setDialog] = useState<RowDialog>(null)
+  const aiFeatures = useAiFeatures()
   const refresh = () => revalidator.revalidate()
   const close = () => setDialog(null)
 
@@ -154,10 +156,12 @@ function OwnerActions({ site }: { site: SiteSummary }) {
             <Share2 />
             Share…
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setDialog('summary')}>
-            <Sparkles />
-            {site.hasSummary ? 'Summary' : 'Summarize'}
-          </DropdownMenuItem>
+          {aiFeatures && (
+            <DropdownMenuItem onSelect={() => setDialog('summary')}>
+              <Sparkles />
+              {site.hasSummary ? 'Summary' : 'Summarize'}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => void copyLink()}>
             <Copy />
             Copy link

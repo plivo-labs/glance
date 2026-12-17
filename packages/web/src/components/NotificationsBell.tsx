@@ -17,6 +17,7 @@ import {
   notificationLabel,
   notifications,
 } from '@/lib/notifications'
+import { useOpenSignup } from '@/lib/openSignup'
 import { timeAgo } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
@@ -141,6 +142,7 @@ export function AccessRequestActions({
   onResolved,
 }: { request: Notification; actorName: string; onResolved: (id: string, snippet: string) => void }) {
   const [state, setState] = useState<'idle' | 'busy' | 'confirm-team' | 'failed' | 'handled'>('idle')
+  const openSignup = useOpenSignup()
   if (request.snippet) {
     const done = request.snippet === 'team' ? 'Shared with team' : `Shared with ${actorName}`
     return <p className="px-3 pb-2 pl-11 text-muted-foreground text-xs">{done}</p>
@@ -157,19 +159,22 @@ export function AccessRequestActions({
     }
   }
   const confirming = state === 'confirm-team'
+  // 'Share with team' means everyone signed in: not offered where anyone can sign up.
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2 pl-11">
       <Button size="sm" disabled={state === 'busy'} onClick={() => approve('user')}>
         Share with {actorName}
       </Button>
-      <Button
-        size="sm"
-        variant={confirming ? 'destructive' : 'outline'}
-        disabled={state === 'busy'}
-        onClick={() => (confirming ? approve('team') : setState('confirm-team'))}
-      >
-        {confirming ? 'Confirm share with team' : 'Share with team'}
-      </Button>
+      {!openSignup && (
+        <Button
+          size="sm"
+          variant={confirming ? 'destructive' : 'outline'}
+          disabled={state === 'busy'}
+          onClick={() => (confirming ? approve('team') : setState('confirm-team'))}
+        >
+          {confirming ? 'Confirm share with team' : 'Share with team'}
+        </Button>
+      )}
       {state === 'failed' && <span className="text-destructive text-xs">Couldn't share. Try again.</span>}
     </div>
   )

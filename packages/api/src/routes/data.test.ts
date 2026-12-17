@@ -274,6 +274,17 @@ describe('P0-10: live re-authorization (revocation takes effect within the token
 })
 
 describe('P0-3: CORS is exact-origin and credential-less', () => {
+  test('per-site origins: ACAO is the calling site origin when it is one of ours, never a foreign one', async () => {
+    const env = { DATA_TOKEN_SECRET: HMAC_A, CONTENT_URL: 'https://*.pages.example.com' } as never
+    const pre = (origin: string) =>
+      dataApi.request('/notes', { method: 'OPTIONS', headers: { Origin: origin } }, env)
+    const mine = 'https://0b9f6f0e-1c2d-4e3f-8a4b-5c6d7e8f9a0b.pages.example.com'
+    expect((await pre(mine)).headers.get('access-control-allow-origin')).toBe(mine)
+    const foreign = await pre('https://evil.example.com')
+    expect(foreign.headers.get('access-control-allow-origin')).toBe('https://static.pages.example.com')
+    expect(foreign.headers.get('access-control-allow-credentials')).toBeNull()
+  })
+
   test('ACAO is pinned to CONTENT_URL, no Allow-Credentials, and OPTIONS preflights', async () => {
     const { app } = await scenario()
     const pre = await app.request(

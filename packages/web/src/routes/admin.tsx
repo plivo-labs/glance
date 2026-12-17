@@ -1,3 +1,4 @@
+import { useHasPublicSites } from '@/lib/publicSites'
 import { useState } from 'react'
 import {
   Activity,
@@ -365,6 +366,8 @@ function StatsPanel({ data }: { data: StatsData }) {
 
 const STATUS_OPTIONS = ['active', 'archived', 'expired'] as const
 const VISIBILITY_OPTIONS: Visibility[] = ['private', 'members', 'team']
+// Offered only where the deploy has the tier: these are the pages an operator looks for first.
+const PUBLIC_VISIBILITY_OPTIONS: Visibility[] = [...VISIBILITY_OPTIONS, 'public']
 
 // "all" is the sentinel for the unfiltered option (Radix Select can't hold an empty value).
 const ALL = 'all'
@@ -376,6 +379,10 @@ function SitesPanel({ data }: { data: SitesData }) {
 
   const status = searchParams.get('status') ?? ALL
   const visibility = searchParams.get('visibility') ?? ALL
+  // `public` is offered where the deploy has the tier, and also whenever it is the filter in the
+  // address: an operator who turned the tier off still reaches what was published (?visibility=public).
+  const hasPublicSites = useHasPublicSites()
+  const visibilityOptions = hasPublicSites || visibility === 'public' ? PUBLIC_VISIBILITY_OPTIONS : VISIBILITY_OPTIONS
   const totalPages = Math.max(1, Math.ceil(data.total / data.pageSize))
 
   function setFilter(key: 'status' | 'visibility', value: string) {
@@ -419,7 +426,7 @@ function SitesPanel({ data }: { data: SitesData }) {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>All visibility</SelectItem>
-            {VISIBILITY_OPTIONS.map((v) => (
+            {visibilityOptions.map((v) => (
               <SelectItem key={v} value={v} className="capitalize">
                 {v}
               </SelectItem>

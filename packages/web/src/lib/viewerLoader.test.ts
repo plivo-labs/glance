@@ -65,6 +65,15 @@ describe('loadViewer', () => {
     expect(list).toHaveBeenCalledWith(data.site, 'docs/index.html')
   })
 
+  test('a signed-out visitor of a public page gets the entry file and NO comments prefetch', async () => {
+    stubMeta({ ...site('index.html'), visibility: 'public', isOwner: false, anonymous: true })
+    const list = stubList(() => Promise.resolve([]))
+    const data = await loadViewer(argsFor())
+    expect(data.entryPath).toBe('index.html')
+    expect(data.commentsPromise).toBeNull()
+    expect(list).not.toHaveBeenCalled()
+  })
+
   test("indexPath '' at the root → NO prefetch, comments.list never called", async () => {
     stubMeta(site(''))
     const list = stubList(() => Promise.resolve([]))

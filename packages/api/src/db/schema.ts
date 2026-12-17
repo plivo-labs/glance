@@ -61,7 +61,7 @@ export const sites = sqliteTable(
     // Short blurb derived from the entry HTML's description meta at upload. CONTENT-derived, so a
     // replace overwrites it (title is identity and stays fill-only-null). Feeds the Slack unfurl card.
     description: text('description'),
-    visibility: text('visibility', { enum: ['private', 'members', 'team'] })
+    visibility: text('visibility', { enum: ['private', 'members', 'team', 'public'] })
       .notNull()
       .default('team'),
     // 'archived' is an admin's call (moderation, reversible only by an admin); 'expired' is the

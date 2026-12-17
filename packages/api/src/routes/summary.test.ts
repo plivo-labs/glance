@@ -72,7 +72,21 @@ describe('site summary routes', () => {
       },
       { name: 'ready + provider', provider: true, rowVersion: 7, rowPrompt: PROMPT_VERSION, stale: false },
       { name: 'ready + no provider', provider: false, rowVersion: 7, rowPrompt: PROMPT_VERSION, stale: false },
-      { name: 'content mismatch', provider: true, rowVersion: 6, rowPrompt: PROMPT_VERSION, stale: true },
+      // A summary of another content version is never sent, only the fact that one exists.
+      {
+        name: 'content mismatch',
+        provider: true,
+        rowVersion: 6,
+        rowPrompt: PROMPT_VERSION,
+        expected: { status: 'none', stale: true, currentVersion: 7 },
+      },
+      {
+        name: 'content mismatch + no provider',
+        provider: false,
+        rowVersion: 6,
+        rowPrompt: PROMPT_VERSION,
+        expected: { status: 'unavailable', stale: true, currentVersion: 7 },
+      },
       { name: 'prompt mismatch', provider: true, rowVersion: 7, rowPrompt: PROMPT_VERSION - 1, stale: true },
     ] as const
 
@@ -494,7 +508,7 @@ describe('site summary routes', () => {
     expect(cacheLimiterCalls).toBe(0)
   })
 
-  test('C20 a content-version bump serves stale text until POST regenerates the new version', async () => {
+  test('C20 a content-version bump withholds the old text until POST regenerates the new version', async () => {
     const route = await seedApp('content-poster')
     const { user: poster, siteId } = route
     await seedFile(route.db, route.r2, siteId, { path: 'index.html', text: '<p>new content</p>' })
@@ -506,19 +520,9 @@ describe('site summary routes', () => {
     })
 
     const stale = await route.app.request(url, { headers: auth(poster) }, requestEnv)
-    expect(await stale.json()).toEqual({
-      status: 'ready',
-      stale: true,
-      currentVersion: 1,
-      summary: 'Old text',
-      meta: {
-        provider: 'workers',
-        model: WORKERS_MODEL,
-        forVersion: 0,
-        generatedAt,
-        truncated: false,
-      },
-    })
+    const staleText = await stale.text()
+    expect(JSON.parse(staleText)).toEqual({ status: 'none', stale: true, currentVersion: 1 })
+    expect(staleText).not.toContain('Old text')
     const regenerated = await route.app.request(
       url,
       { method: 'POST', headers: auth(poster), body: '{}' },
@@ -669,17 +673,30 @@ describe('site summary routes', () => {
     expect(generated.status).toBe(200)
     // The POST's own response already reports the post-generation truth: the row it stored is
     // v4 but the site moved to v5 mid-flight, so the response must not suppress the stale banner.
-    const generatedBody = (await generated.json()) as { stale: boolean; currentVersion: number; meta: { forVersion: number } }
-    expect(generatedBody.stale).toBe(true)
-    expect(generatedBody.currentVersion).toBe(5)
-    expect(generatedBody.meta.forVersion).toBe(4)
+    // The text is for v4, so it is not sent for a site now on v5.
+    const generatedText = await generated.text()
+    expect(JSON.parse(generatedText)).toEqual({ status: 'none', stale: true, currentVersion: 5 })
+    expect(generatedText).not.toContain('Race summary')
     const [stored] = await route.db.select().from(siteSummaries).where(eq(siteSummaries.siteId, siteId))
     expect(stored.contentVersion).toBe(4)
     const followUp = await route.app.request(url, { headers: auth(poster) }, requestEnv)
-    const followUpBody = (await followUp.json()) as { stale: boolean; currentVersion: number; meta: { forVersion: number } }
-    expect(followUpBody.stale).toBe(true)
-    expect(followUpBody.currentVersion).toBe(5)
-    expect(followUpBody.meta.forVersion).toBe(4)
+    expect(await followUp.json()).toEqual({ status: 'none', stale: true, currentVersion: 5 })
+  })
+
+  test('a summary of removed content is not shown to someone who could not see the page then', async () => {
+    // Sam's reproduction: a private page has a summary; the owner replaces the content and opens
+    // the page up; someone with no earlier access asks for the summary.
+    const route = await seedApp('replacer')
+    const { user: owner, siteId } = route
+    await seedSummary(route.db, siteId, { summary: 'SECRET old plan', generatedBy: owner })
+    await route.db.update(sites).set({ contentVersion: 1, visibility: 'team' }).where(eq(sites.id, siteId))
+    const stranger = await mintUser(route.db, route.kv, 'late-reader')
+    const requestEnv = bindings(route.env, { AI: countingAi('unused') })
+    const res = await route.app.request(url, { headers: auth(stranger) }, requestEnv)
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).not.toContain('SECRET')
+    expect(JSON.parse(text)).toEqual({ status: 'none', stale: true, currentVersion: 1 })
   })
 
   test('C23b a slow stale generation never overwrites a newer fresh summary and returns the survivor', async () => {
