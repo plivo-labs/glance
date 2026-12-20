@@ -248,6 +248,9 @@ func (c *client) upgradeCmd(argv []string) error {
 // Fire-and-forget: stamp the TTL, then hand off to a detached `upgrade --quiet` and return
 // immediately - the user's command never waits on the network.
 func maybeAutoUpdate() {
+	if exe, err := os.Executable(); err == nil && runtime.GOOS == "windows" && isInstalledBinary() {
+		_ = os.Remove(oldExePath(exe)) // a past swap's leftover, now that its process has exited
+	}
 	if os.Getenv("GLANCE_NO_UPDATE") != "" || os.Getenv("CI") != "" {
 		return
 	}
@@ -264,9 +267,6 @@ func maybeAutoUpdate() {
 	exe, err := os.Executable()
 	if err != nil {
 		return
-	}
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(oldExePath(exe))
 	}
 	cmd := exec.Command(exe, "upgrade", "--quiet")
 	cmd.Stderr = os.Stderr // the "newer release, can't write" notice surfaces on the user's terminal
