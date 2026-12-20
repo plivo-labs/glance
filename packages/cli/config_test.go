@@ -2,12 +2,13 @@ package main
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestConfigRoundTrip(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	if got := readConfig(); got != nil {
 		t.Fatalf("readConfig on empty home = %+v, want nil", got)
 	}
@@ -23,7 +24,7 @@ func TestConfigRoundTrip(t *testing.T) {
 // A token file must never be world-readable. install.sh seeds config.json at 0644 and login
 // rewrites it in place, so writeConfig has to force 0600 on the resulting file (not just on create).
 func TestConfigTokenFilePrivate(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	// Simulate install.sh seeding the config at 0644 before any login writes the token.
 	if err := os.MkdirAll(configDir(), 0o755); err != nil {
 		t.Fatal(err)
@@ -38,14 +39,14 @@ func TestConfigTokenFilePrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
+	if perm := fi.Mode().Perm(); perm != 0o600 && runtime.GOOS != "windows" { // Windows has no Unix mode bits
 		t.Fatalf("config perm = %o, want 600 (token must not be world-readable)", perm)
 	}
 }
 
 func TestApiBasePrecedence(t *testing.T) {
 	t.Run("env-wins", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		t.Setenv("GLANCE_API_URL", "https://env.example")
 		_ = writeConfig(Config{ApiUrl: "https://cfg.example"})
 		if got := apiBase(); got != "https://env.example" {
@@ -54,7 +55,7 @@ func TestApiBasePrecedence(t *testing.T) {
 	})
 
 	t.Run("blank-env-falls-through-to-config", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		t.Setenv("GLANCE_API_URL", "   ") // blank -> falls through (|| not ??)
 		_ = writeConfig(Config{ApiUrl: "https://cfg.example"})
 		if got := apiBase(); got != "https://cfg.example" {
@@ -63,7 +64,7 @@ func TestApiBasePrecedence(t *testing.T) {
 	})
 
 	t.Run("default-when-nothing-set", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		t.Setenv("GLANCE_API_URL", "")
 		if got := apiBase(); got != "http://localhost:8787" {
 			t.Fatalf("apiBase = %q", got)
@@ -73,7 +74,7 @@ func TestApiBasePrecedence(t *testing.T) {
 
 func TestApiTokenPrecedence(t *testing.T) {
 	t.Run("env-wins", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		t.Setenv("GLANCE_TOKEN", "env-tok")
 		_ = writeConfig(Config{ApiUrl: "https://cfg.example", Token: "cfg-tok"})
 		if got := apiToken(); got != "env-tok" {
@@ -82,7 +83,7 @@ func TestApiTokenPrecedence(t *testing.T) {
 	})
 
 	t.Run("blank-env-falls-through-to-config", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		t.Setenv("GLANCE_TOKEN", "   ") // blank -> falls through (|| not ??)
 		_ = writeConfig(Config{ApiUrl: "https://cfg.example", Token: "cfg-tok"})
 		if got := apiToken(); got != "cfg-tok" {
@@ -91,7 +92,7 @@ func TestApiTokenPrecedence(t *testing.T) {
 	})
 
 	t.Run("env-alone-with-no-config", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		t.Setenv("GLANCE_TOKEN", "env-tok")
 		if got := apiToken(); got != "env-tok" {
 			t.Fatalf("apiToken = %q", got)
@@ -99,7 +100,7 @@ func TestApiTokenPrecedence(t *testing.T) {
 	})
 
 	t.Run("empty-when-nothing-set", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		t.Setenv("GLANCE_TOKEN", "")
 		if got := apiToken(); got != "" {
 			t.Fatalf("apiToken = %q", got)
@@ -115,7 +116,7 @@ func TestDispatchTokenWiring(t *testing.T) {
 	// API key it never wrote to disk. This is the whole point of the env override.
 	t.Run("an authed command sends GLANCE_TOKEN over the stored token", func(t *testing.T) {
 		srv, reqs := recordingServer(t, func(*capturedReq) (int, string) { return 200, "[]" })
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		if err := writeConfig(Config{ApiUrl: srv.URL, Token: "stored-session"}); err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +139,7 @@ func TestDispatchTokenWiring(t *testing.T) {
 	// token gone locally but still valid server-side.
 	t.Run("logout sends the STORED token even when GLANCE_TOKEN is set", func(t *testing.T) {
 		srv, reqs := recordingServer(t, func(*capturedReq) (int, string) { return 200, `{"ok":true}` })
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		if err := writeConfig(Config{ApiUrl: srv.URL, Token: "stored-session"}); err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +163,7 @@ func TestDispatchTokenWiring(t *testing.T) {
 // request with `unsupported protocol scheme ""`.
 func TestDispatchEnvOnlyNeedsNoConfigFile(t *testing.T) {
 	srv, reqs := recordingServer(t, func(*capturedReq) (int, string) { return 200, "[]" })
-	t.Setenv("HOME", t.TempDir()) // no config.json at all
+	setHome(t, t.TempDir()) // no config.json at all
 	t.Setenv("GLANCE_API_URL", srv.URL)
 	t.Setenv("GLANCE_TOKEN", "glk_from-ci")
 
@@ -180,7 +181,7 @@ func TestDispatchEnvOnlyNeedsNoConfigFile(t *testing.T) {
 // ...and with neither set, the clean "Not logged in" message must survive: apiBase() falls back to
 // the local dev URL, so it is the empty TOKEN that requireAuth() catches, not an empty URL.
 func TestDispatchWithNoCredentialsStillSaysNotLoggedIn(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("GLANCE_API_URL", "")
 	t.Setenv("GLANCE_TOKEN", "")
 
