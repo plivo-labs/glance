@@ -2,12 +2,19 @@
 set -eu
 
 REPO="plivo-labs/glance"
+# Overridable (like the CLI's self-update) so CI can point at a local release host.
+RELEASES="${GLANCE_RELEASE_BASE:-https://github.com/${REPO}/releases}"
 INSTALL_DIR="${GLANCE_INSTALL_DIR:-$HOME/.local/bin}"
 
 main() {
     platform="$(detect_platform)"
     arch="$(detect_arch)"
     artifact="glance-${arch}-${platform}"
+    bin="glance"
+    if [ "$platform" = "windows" ]; then
+        artifact="glance-x64-windows" # Windows on ARM runs the x64 build under emulation
+        bin="glance.exe"
+    fi
 
     version="$(latest_version)"
     if [ -z "$version" ]; then
@@ -18,7 +25,7 @@ main() {
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "$tmpdir"' EXIT
 
-    url="https://github.com/${REPO}/releases/download/${version}/${artifact}"
+    url="${RELEASES}/download/${version}/${artifact}"
     say "Downloading ${url}.gz"
     download "${url}.gz" "$tmpdir/glance.gz"
     download "${url}.sha256" "$tmpdir/glance.sha256"
@@ -26,9 +33,14 @@ main() {
     verify_checksum "$tmpdir/glance" "$tmpdir/glance.sha256"
 
     mkdir -p "$INSTALL_DIR"
-    mv "$tmpdir/glance" "$INSTALL_DIR/glance"
-    chmod +x "$INSTALL_DIR/glance"
-    say "Installed glance to $INSTALL_DIR/glance"
+    # A running glance.exe cannot be overwritten, but it can be renamed aside (as self-update does).
+    if [ "$platform" = "windows" ] && [ -f "$INSTALL_DIR/$bin" ]; then
+        rm -f "$INSTALL_DIR/$bin.old"
+        mv "$INSTALL_DIR/$bin" "$INSTALL_DIR/$bin.old"
+    fi
+    mv "$tmpdir/glance" "$INSTALL_DIR/$bin"
+    chmod +x "$INSTALL_DIR/$bin"
+    say "Installed glance to $INSTALL_DIR/$bin"
 
     if ! echo "$PATH" | tr ':' '\n' | grep -qx "$INSTALL_DIR"; then
         warn "$INSTALL_DIR is not in your PATH"
@@ -49,13 +61,14 @@ main() {
 # freshly-installed binary — NO Node/npx needed (the binary audience usually has neither). Never
 # fatal: the binary is what matters; a skill hiccup must not abort the install.
 install_skill() {
-    "$INSTALL_DIR/glance" skill install || warn "Skill install skipped — add later with: glance skill install"
+    "$INSTALL_DIR/$bin" skill install || warn "Skill install skipped — add later with: glance skill install"
 }
 
 detect_platform() {
     case "$(uname -s)" in
         Linux*)  echo "linux" ;;
         Darwin*) echo "darwin" ;;
+        MINGW*|MSYS*|CYGWIN*) echo "windows" ;; # Git Bash - the shell Claude Code uses on Windows
         *)       err "unsupported platform: $(uname -s)" ;;
     esac
 }
@@ -73,7 +86,7 @@ detect_arch() {
 # self-update path (packages/cli/upgrade_io.go): the /releases/latest page 302-redirects to
 # /releases/tag/<tag>, so the tag rides in the redirect target's Location header — no API, no token.
 latest_version() {
-    latest_url="https://github.com/${REPO}/releases/latest"
+    latest_url="${RELEASES}/latest"
     location=""
     if command -v curl > /dev/null 2>&1; then
         # -I HEAD (no body), no -L: read the single 302's Location header. --fail does not trip on 3xx.

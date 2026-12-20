@@ -55,6 +55,12 @@ func TestAssetName(t *testing.T) {
 	if got := assetName("linux", "x64"); got != "glance-x64-linux" {
 		t.Errorf("linux/x64 = %q", got)
 	}
+	if got := assetName("windows", "x64"); got != "glance-x64-windows" {
+		t.Errorf("windows/x64 = %q", got)
+	}
+	if got := assetName("windows", "arm64"); got != "" {
+		t.Errorf("windows/arm64 = %q, want empty", got)
+	}
 	if got := assetName("win32", "x64"); got != "" {
 		t.Errorf("win32/x64 = %q, want empty", got)
 	}

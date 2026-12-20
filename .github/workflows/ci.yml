@@ -61,7 +61,102 @@ jobs:
       - name: Build sanity (all release targets)
         working-directory: packages/cli
         run: |
-          for t in "darwin arm64" "darwin amd64" "linux arm64" "linux amd64"; do
+          for t in "darwin arm64" "darwin amd64" "linux arm64" "linux amd64" "windows amd64"; do
             set -- $t
             CGO_ENABLED=0 GOOS="$1" GOARCH="$2" go build -o /dev/null . || exit 1
           done
+
+  # Windows proof on a real Windows runner: unit tests, then both installers + self-update + login
+  # against a local fake release host (GLANCE_RELEASE_BASE) serving two stamped builds.
+  cli-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+      - name: Vet + test
+        working-directory: packages/cli
+        run: go vet ./... && go test ./...
+      - name: Fake release host (v0.0.1 latest) + login stub
+        working-directory: packages/cli
+        run: |
+          rel="$RUNNER_TEMP/rel"
+          for v in 0.0.1 0.0.2; do
+            mkdir -p "$rel/download/v$v"
+            out="$rel/download/v$v/glance-x64-windows"
+            go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$out" .
+            sha256sum "$out" | awk '{print $1}' > "$out.sha256" && gzip -9 "$out"
+          done
+          echo v0.0.1 > "$rel/latest.txt"
+          cat > "$RUNNER_TEMP/serve.py" <<'PY'
+          import http.server, json, os, sys
+          rel = sys.argv[1]
+          class H(http.server.SimpleHTTPRequestHandler):
+              def __init__(self, *a, **k): super().__init__(*a, directory=rel, **k)
+              def send(self, code, body=b"", headers=()):
+                  self.send_response(code)
+                  for h in headers: self.send_header(*h)
+                  self.send_header("Content-Length", str(len(body))); self.end_headers()
+                  if self.command != "HEAD": self.wfile.write(body)
+              def do_GET(self):
+                  if self.path == "/latest":
+                      tag = open(os.path.join(rel, "latest.txt")).read().strip()
+                      return self.send(302, headers=[("Location", "/tag/" + tag)])
+                  if self.path.startswith("/tag/"): return self.send(200)
+                  if self.path.startswith("/api/"): return self.send(404) # no OIDC; poll -> expired
+                  super().do_GET()
+              do_HEAD = do_GET
+              def do_POST(self):
+                  body = json.dumps({"deviceCode": "d", "userCode": "WIN-TEST", "interval": 1,
+                                     "verificationUri": "http://127.0.0.1:8765/cli?code=WIN-TEST"}).encode()
+                  self.send(200, body, [("Content-Type", "application/json")])
+          http.server.ThreadingHTTPServer(("127.0.0.1", 8765), H).serve_forever()
+          PY
+      - name: Start the fake release host
+        shell: powershell
+        run: |
+          # Start-Process fully detaches, so the server outlives this step.
+          Start-Process python -ArgumentList "$env:RUNNER_TEMP\serve.py", "$env:RUNNER_TEMP\rel" -WindowStyle Hidden
+          Start-Sleep 3
+          Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/download/v0.0.1/glance-x64-windows.sha256 | Out-Null
+      - name: install.ps1 (Windows PowerShell 5.1)
+        shell: powershell
+        env:
+          GLANCE_RELEASE_BASE: http://127.0.0.1:8765
+          GLANCE_INSTALL_DIR: ${{ runner.temp }}\ps
+          GLANCE_API_URL: http://127.0.0.1:8765
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Content install.ps1 -Raw | Invoke-Expression
+          $v = glance version
+          if ($v -ne '0.0.1') { throw "version after install = $v" }
+          if (-not (Test-Path "$env:USERPROFILE\.claude\skills\glance-cli\SKILL.md")) { throw 'skill not installed' }
+          if ((Get-Content "$env:USERPROFILE\.glance\config.json" -Raw | ConvertFrom-Json).apiUrl -ne $env:GLANCE_API_URL) { throw 'config not seeded' }
+      - name: Self-update swaps the running glance.exe
+        shell: powershell
+        env:
+          GLANCE_RELEASE_BASE: http://127.0.0.1:8765
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Content "$env:RUNNER_TEMP\rel\latest.txt" v0.0.2
+          $exe = "$env:RUNNER_TEMP\ps\glance.exe"
+          & $exe upgrade
+          if ($LASTEXITCODE -ne 0) { throw "upgrade exit $LASTEXITCODE" }
+          $v = & $exe version
+          if ($v -ne '0.0.2') { throw "version after upgrade = $v" }
+      - name: Login prints the device URL
+        run: |
+          out=$(GLANCE_API_URL=http://127.0.0.1:8765 "$RUNNER_TEMP/ps/glance.exe" login 2>&1) && exit 1
+          echo "$out"
+          grep -q 'Open http://127.0.0.1:8765/cli?code=WIN-TEST' <<<"$out"
+      - name: install.sh (Git Bash)
+        env:
+          GLANCE_RELEASE_BASE: http://127.0.0.1:8765
+          GLANCE_INSTALL_DIR: ${{ runner.temp }}/sh
+        run: |
+          sh install.sh
+          test "$("$GLANCE_INSTALL_DIR/glance.exe" version)" = 0.0.2

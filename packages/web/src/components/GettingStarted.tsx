@@ -51,8 +51,9 @@ export function GettingStarted() {
           <CopyRow text={installCommand} copiedMessage="Install command copied" />
           <p className="text-muted-foreground text-xs">
             <Terminal className="mr-1 inline size-3 align-[-1px]" />
-            Also installs the glance skill, so Claude Code knows how to deploy here.
+            Also installs the glance skill, so Claude Code knows how to deploy here. Windows PowerShell:
           </p>
+          <CopyRow text={`irm ${window.location.origin}/api/install.ps1 | iex`} copiedMessage="Install command copied" />
         </Step>
         <Step n={2} title="Sign in">
           <CopyRow text="glance login" copiedMessage="Command copied" />
