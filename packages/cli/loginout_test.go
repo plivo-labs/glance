@@ -11,7 +11,7 @@ import (
 
 func TestLoginCommand(t *testing.T) {
 	t.Run("polls-then-persists-token", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		var polls int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -49,7 +49,7 @@ func TestLoginCommand(t *testing.T) {
 	})
 
 	t.Run("expired-request-errors", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/auth/cli/start":
@@ -68,7 +68,7 @@ func TestLoginCommand(t *testing.T) {
 
 func TestLogoutCommand(t *testing.T) {
 	t.Run("revoked-clears-and-confirms", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		_ = writeConfig(Config{ApiUrl: "https://x", Token: "tok"})
 		srv, reqs := recordingServer(t, func(r *capturedReq) (int, string) { return 200, `{}` })
 		c, out := newTestClient(srv.URL, "tok")
@@ -92,7 +92,7 @@ func TestLogoutCommand(t *testing.T) {
 	// On a failed server-side revocation the local token still gets cleared, but we must NOT lie and
 	// claim the session was revoked — a warning goes to stderr so the user knows the token may live on.
 	t.Run("server-500-warns-but-still-clears-local", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		_ = writeConfig(Config{ApiUrl: "https://x", Token: "tok"})
 		srv, reqs := recordingServer(t, func(r *capturedReq) (int, string) { return 500, `boom` })
 		c, out := newTestClient(srv.URL, "tok")

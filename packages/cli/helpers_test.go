@@ -71,3 +71,10 @@ func TestClientHasTimeout(t *testing.T) {
 		t.Fatal("client http.Client must set a Timeout so commands can't hang forever")
 	}
 }
+
+// os.UserHomeDir reads USERPROFILE on Windows, HOME elsewhere - point both at dir.
+func setHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+}

@@ -75,7 +75,7 @@ func TestDownloadAndSwap(t *testing.T) {
 			t.Fatalf("target = %q, want new binary", got)
 		}
 		info, _ := os.Stat(target)
-		if info.Mode().Perm()&0o100 == 0 {
+		if info.Mode().Perm()&0o100 == 0 && runtime.GOOS != "windows" { // Windows has no exec bit
 			t.Errorf("swapped binary not executable: %v", info.Mode())
 		}
 	})
@@ -163,7 +163,7 @@ func exeSuffix() string {
 }
 
 func TestUpdateStateRoundTrip(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	if got := readState(); got != (UpdateState{}) {
 		t.Fatalf("empty state = %+v", got)
 	}
