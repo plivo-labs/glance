@@ -37,7 +37,7 @@ glance deploy ./my-report                             # file or folder → live 
 glance comments <space/slug>                          # read review comments
 ```
 
-On Windows, install from PowerShell with `irm https://<your-instance>/api/install.ps1 | iex` (the `curl ... | sh` line also works in Git Bash).
+On Windows, install from PowerShell with `irm https://<your-instance>/api/install.ps1 | iex` (the `curl ... | sh` line also works in Git Bash, but puts `glance` on PATH for Git Bash shells only).
 
 Run `glance` with no arguments to see every command.
 

@@ -13,7 +13,7 @@ description: Use the `glance` CLI to build a self-contained HTML explainer/dashb
 curl -fsSL <your-glance-instance>/api/install | sh
 ```
 
-Windows PowerShell: `irm <your-glance-instance>/api/install.ps1 | iex` (Git Bash can use the `curl` line).
+Windows PowerShell: `irm <your-glance-instance>/api/install.ps1 | iex` (Git Bash can use the `curl` line; it adds `glance` to PATH for Git Bash shells only).
 
 This drops the `glance` binary on your PATH (pre-pointed at that instance) and it keeps itself up to date. Run `glance` with no arguments to list every command.
 
