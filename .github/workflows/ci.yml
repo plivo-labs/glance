@@ -89,7 +89,8 @@ jobs:
             mkdir -p "$rel/download/v$v"
             out="$rel/download/v$v/glance-x64-windows"
             go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$out" .
-            sha256sum "$out" | awk '{print $1}' > "$out.sha256" && gzip -9 "$out"
+            # stdin: with a path holding backslashes, sha256sum prefixes the hash with "\\"
+            sha256sum < "$out" | awk '{print $1}' > "$out.sha256" && gzip -9 "$out"
           done
           echo v0.0.1 > "$rel/latest.txt"
           cat > "$RUNNER_TEMP/serve.py" <<'PY'
