@@ -172,6 +172,10 @@ jobs:
         env:
           GLANCE_RELEASE_BASE: http://127.0.0.1:8765
           GLANCE_INSTALL_DIR: ${{ runner.temp }}/sh
+          GLANCE_API_URL: http://127.0.0.1:8765
         run: |
-          sh install.sh
+          cfg="$(cygpath -u "$USERPROFILE")/.glance/config.json"
+          rm -f "$cfg"
+          HOME="$RUNNER_TEMP/otherhome" sh install.sh # a Git Bash $HOME that is not %USERPROFILE%
           test "$("$GLANCE_INSTALL_DIR/glance.exe" version)" = 0.0.2
+          grep -q 127.0.0.1:8765 "$cfg"
