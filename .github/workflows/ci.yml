@@ -67,7 +67,8 @@ jobs:
           done
 
   # Windows proof on a real Windows runner: unit tests, then the stamped binary's version, skill
-  # install, self-update and login against a local fake release host (GLANCE_RELEASE_BASE).
+  # install, both installers, self-update and login against a local fake release host
+  # (GLANCE_RELEASE_BASE).
   cli-windows:
     runs-on: windows-latest
     defaults:
@@ -138,6 +139,18 @@ jobs:
           if ($v -ne '0.0.1') { throw "version = $v" }
           & $exe skill install
           if (-not (Test-Path "$env:USERPROFILE\.claude\skills\glance-cli\SKILL.md")) { throw 'skill not installed' }
+      - name: install.ps1 (Windows PowerShell 5.1) over the existing glance.exe
+        shell: powershell
+        env:
+          GLANCE_RELEASE_BASE: http://127.0.0.1:8765
+          GLANCE_INSTALL_DIR: ${{ runner.temp }}\ps
+          GLANCE_API_URL: http://127.0.0.1:8765
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Content install.ps1 -Raw | Invoke-Expression
+          $v = glance version
+          if ($v -ne '0.0.1') { throw "version after install = $v" }
+          if ((Get-Content "$env:USERPROFILE\.glance\config.json" -Raw | ConvertFrom-Json).apiUrl -ne $env:GLANCE_API_URL) { throw 'config not seeded' }
       - name: Self-update swaps the running glance.exe
         shell: powershell
         env:
@@ -155,3 +168,10 @@ jobs:
           out=$(GLANCE_API_URL=http://127.0.0.1:8765 "$RUNNER_TEMP/ps/glance.exe" login 2>&1) && exit 1
           echo "$out"
           grep -q 'Open http://127.0.0.1:8765/cli?code=WIN-TEST' <<<"$out"
+      - name: install.sh (Git Bash)
+        env:
+          GLANCE_RELEASE_BASE: http://127.0.0.1:8765
+          GLANCE_INSTALL_DIR: ${{ runner.temp }}/sh
+        run: |
+          sh install.sh
+          test "$("$GLANCE_INSTALL_DIR/glance.exe" version)" = 0.0.2

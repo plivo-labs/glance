@@ -173,12 +173,17 @@ add_to_path() {
 # Never clobber an existing config: it may already hold a login token.
 seed_config() {
     url="$1"
-    cfg="$HOME/.glance/config.json"
+    home="$HOME"
+    # glance.exe reads its config under %USERPROFILE%, which Git Bash's $HOME may not match.
+    if [ "$platform" = "windows" ] && [ -n "${USERPROFILE:-}" ]; then
+        home="$(cygpath -u "$USERPROFILE" 2>/dev/null || echo "$USERPROFILE")"
+    fi
+    cfg="$home/.glance/config.json"
     if [ -f "$cfg" ]; then
         say "Existing config left as-is: $cfg"
         return 0
     fi
-    mkdir -p "$HOME/.glance"
+    mkdir -p "$home/.glance"
     printf '{\n  "apiUrl": "%s"\n}\n' "$url" > "$cfg"
     say "Configured instance: $url"
 }
