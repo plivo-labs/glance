@@ -149,8 +149,9 @@ func (c *client) maybeHandoff(now time.Time) {
 	}
 	writeMoveState(moveState{MovedFrom: from, MovedTo: to, MovedAt: now.UTC().Format(time.RFC3339), CheckedAt: now.Unix()})
 	fmt.Fprintf(c.errOut, "note: your Glance account moved to %s, so this CLI now uses it.\n", to)
-	fmt.Fprintf(c.errOut, "      To publish on %s on purpose, use an API key from %s/settings/keys:\n", from, from)
-	fmt.Fprintf(c.errOut, "      GLANCE_API_URL=%s GLANCE_TOKEN=glk_... glance deploy <path>\n", from)
+	// The key is read from a file: typed into the command it would stay in the shell history.
+	fmt.Fprintf(c.errOut, "      To publish on %s on purpose, save an API key from %s/settings/keys in a file, then:\n", from, from)
+	fmt.Fprintf(c.errOut, "      GLANCE_API_URL=%s GLANCE_TOKEN=\"$(cat <key-file>)\" glance deploy <path>\n", from)
 }
 
 // movedBase maps a GLANCE_API_URL that names the instance this CLI moved away from to the one it
