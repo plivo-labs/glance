@@ -107,7 +107,8 @@ func openBrowser(url string) {
 	case "darwin":
 		name, args = "open", []string{url}
 	case "windows":
-		name, args = "cmd", []string{"/c", "start", url}
+		// Not `cmd /c start`: cmd splits the OIDC authorize URL at its first '&'.
+		name, args = "rundll32", []string{"url.dll,FileProtocolHandler", url}
 	default:
 		name, args = "xdg-open", []string{url}
 	}

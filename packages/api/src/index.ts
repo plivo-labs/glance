@@ -8,7 +8,7 @@ import { purgeRetention } from './lib/retention'
 import { cachedStats } from './lib/stats'
 import { GLANCE_DB_JS } from './glancedb/bundle'
 import { buildPublicConfig } from './lib/bootstrap'
-import { INSTALL_SH } from './install-script'
+import { INSTALL_PS1, INSTALL_SH } from './install-script'
 import { movedSpaces, movedSpacesOrigin, movedSpaceTarget } from './lib/moved-spaces'
 import { isGoogleEnabled, isOpenSignup } from './lib/oauth'
 import { isOidcEnabled, oidcProviderName } from './lib/oidc'
@@ -95,6 +95,16 @@ app.get('/api/install', (c) => {
   const script = INSTALL_SH.replace(
     '#!/bin/sh\nset -eu\n',
     `#!/bin/sh\nset -eu\n\n# Defaulted by ${origin}/api/install — export GLANCE_API_URL before piping to override.\nGLANCE_API_URL="\${GLANCE_API_URL:-${origin}}"\n`,
+  )
+  return c.text(script, 200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+})
+
+// Windows twin of /api/install: `irm <origin>/api/install.ps1 | iex`, same origin defaulting.
+app.get('/api/install.ps1', (c) => {
+  const origin = new URL(c.req.url).origin
+  const script = INSTALL_PS1.replace(
+    '$apiUrl = $env:GLANCE_API_URL\n',
+    `$apiUrl = if ($env:GLANCE_API_URL) { $env:GLANCE_API_URL } else { '${origin}' }\n`,
   )
   return c.text(script, 200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
 })

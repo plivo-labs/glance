@@ -17,7 +17,7 @@ func TestSkillEmbed(t *testing.T) {
 }
 
 func TestSkillInstall(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	c, out := newTestClient("http://unused", "")
 	if err := c.skillCmd(nil); err != nil { // default subcommand is "install"
 		t.Fatalf("skillCmd: %v", err)

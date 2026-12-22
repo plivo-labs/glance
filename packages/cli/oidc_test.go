@@ -81,7 +81,7 @@ func newFakeProvider(t *testing.T, tokenUse string) *fakeProvider {
 
 func TestOidcLogin(t *testing.T) {
 	t.Run("device-flow-stores-the-id-token-and-refresh-token", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		p := newFakeProvider(t, "id")
 		c, out := newTestClient(p.srv.URL, "")
 		if err := c.login(); err != nil {
@@ -109,7 +109,7 @@ func TestOidcLogin(t *testing.T) {
 	})
 
 	t.Run("access-token-instances-store-the-access-token", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		p := newFakeProvider(t, "access")
 		c, _ := newTestClient(p.srv.URL, "")
 		if err := c.login(); err != nil {
@@ -122,7 +122,7 @@ func TestOidcLogin(t *testing.T) {
 
 	t.Run("denied-and-failed-logins-error-without-saving", func(t *testing.T) {
 		for _, tc := range []struct{ code, want string }{{"access_denied", "denied"}, {"invalid_client", "invalid_client"}} {
-			t.Setenv("HOME", t.TempDir())
+			setHome(t, t.TempDir())
 			p := newFakeProvider(t, "id")
 			p.deviceError = tc.code
 			c, _ := newTestClient(p.srv.URL, "")
@@ -137,7 +137,7 @@ func TestOidcLogin(t *testing.T) {
 	})
 
 	t.Run("a-502-page-while-the-user-approves-keeps-polling", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		p := newFakeProvider(t, "id")
 		p.flaky = 1
 		c, _ := newTestClient(p.srv.URL, "")
@@ -153,7 +153,7 @@ func TestOidcLogin(t *testing.T) {
 	})
 
 	t.Run("a-provider-that-keeps-failing-gives-up-when-the-code-expires", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		p := newFakeProvider(t, "id")
 		p.flaky, p.expiresIn = 1000, 3
 		c, _ := newTestClient(p.srv.URL, "")
@@ -167,7 +167,7 @@ func TestOidcLogin(t *testing.T) {
 	})
 
 	t.Run("an-instance-without-the-feature-keeps-the-classic-flow", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/auth/cli/start":
@@ -231,7 +231,7 @@ func TestOidcBearer(t *testing.T) {
 }
 
 func TestApiTokenUsesTheOidcSession(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("GLANCE_TOKEN", "")
 	p := newFakeProvider(t, "id")
 	p.refreshedID = fakeJWT(time.Now().Add(time.Hour).Unix())
@@ -257,7 +257,7 @@ func TestOidcLogout(t *testing.T) {
 		return &OidcSession{ClientID: "cli-client", RevocationEndpoint: revocation, Bearer: "B", RefreshToken: "RT-1"}
 	}
 	run := func(t *testing.T, s *OidcSession) string {
-		t.Setenv("HOME", t.TempDir())
+		setHome(t, t.TempDir())
 		if err := writeConfig(Config{ApiUrl: "https://glance.example.com", Oidc: s}); err != nil {
 			t.Fatal(err)
 		}

@@ -19,6 +19,14 @@ describe('shared-backend routes on the root app', () => {
     expect(body).toContain('__GLANCE_DB__')
   })
 
+  test('/api/install.ps1 defaults GLANCE_API_URL to this origin', async () => {
+    const res = await worker.fetch(new Request('https://glance.example.com/api/install.ps1'), ENV)
+    expect(res.status).toBe(200)
+    const body = await res.text()
+    expect(body).toContain("$apiUrl = if ($env:GLANCE_API_URL) { $env:GLANCE_API_URL } else { 'https://glance.example.com' }")
+    expect(body).toContain('skill install')
+  })
+
   test('no demo page ships (deleted — rebuilt broker-side in Phase 2)', async () => {
     const res = await worker.fetch(new Request('https://glance.example.com/api/glance-demo'), ENV)
     expect(res.status).not.toBe(200)

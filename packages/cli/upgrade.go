@@ -62,10 +62,13 @@ func parseLatestTag(u string) string {
 	return m[1]
 }
 
-// Release asset naming - must match release.yml: glance-<arm64|x64>-<darwin|linux>. Returns "" for
-// unsupported platform/arch. Input follows the JS process.platform/process.arch vocabulary
-// ('darwin'/'linux', 'arm64'/'x64'); the caller maps Go's GOARCH ('amd64'->'x64') before calling.
+// Release asset naming - must match release.yml: glance-<arm64|x64>-<darwin|linux>, plus
+// glance-x64-windows. Returns "" for unsupported platform/arch. Platform is Go's GOOS; arch uses
+// the 'arm64'/'x64' vocabulary - the caller maps Go's GOARCH ('amd64'->'x64') before calling.
 func assetName(platform, arch string) string {
+	if platform == "windows" && arch == "x64" {
+		return "glance-x64-windows"
+	}
 	if platform != "darwin" && platform != "linux" {
 		return ""
 	}

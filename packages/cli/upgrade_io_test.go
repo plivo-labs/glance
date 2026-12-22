@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -74,7 +75,7 @@ func TestDownloadAndSwap(t *testing.T) {
 			t.Fatalf("target = %q, want new binary", got)
 		}
 		info, _ := os.Stat(target)
-		if info.Mode().Perm()&0o100 == 0 {
+		if info.Mode().Perm()&0o100 == 0 && runtime.GOOS != "windows" { // Windows has no exec bit
 			t.Errorf("swapped binary not executable: %v", info.Mode())
 		}
 	})
@@ -110,25 +111,39 @@ func TestDownloadAndSwap(t *testing.T) {
 	})
 
 	t.Run("e2e-swapped-binary-actually-runs", func(t *testing.T) {
-		// Compile a real helper program, publish it as the release asset, swap it over a target,
-		// then EXEC the target - proving rename(2) yields a runnable binary (the whole point).
+		// Compile a real helper program, publish it as the release asset, swap it over a target that
+		// is RUNNING (Windows locks a running .exe against overwrite), then EXEC the target - proving
+		// the swap yields a runnable binary (the whole point).
 		buildDir := t.TempDir()
-		src := filepath.Join(buildDir, "main.go")
-		_ = os.WriteFile(src, []byte("package main\nimport \"fmt\"\nfunc main(){fmt.Print(\"SWAPPED-OK\")}\n"), 0o644)
-		newBin := filepath.Join(buildDir, "newbin")
-		build := exec.Command("go", "build", "-o", newBin, src)
-		build.Dir = buildDir
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("go build helper: %v\n%s", err, out)
+		helper := func(name, out string) string {
+			src := filepath.Join(buildDir, name+".go")
+			// With an argument the helper blocks on stdin, so the test can hold it running.
+			code := "package main\nimport (\"fmt\";\"io\";\"os\")\nfunc main(){if len(os.Args)>1{io.ReadAll(os.Stdin)};fmt.Print(\"" + out + "\")}\n"
+			_ = os.WriteFile(src, []byte(code), 0o644)
+			bin := filepath.Join(buildDir, name+exeSuffix())
+			build := exec.Command("go", "build", "-o", bin, src)
+			build.Dir = buildDir
+			if b, err := build.CombinedOutput(); err != nil {
+				t.Fatalf("go build helper: %v\n%s", err, b)
+			}
+			return bin
 		}
-		binBytes, _ := os.ReadFile(newBin)
+		binBytes, _ := os.ReadFile(helper("newbin", "SWAPPED-OK"))
+		oldBytes, _ := os.ReadFile(helper("oldbin", "OLD"))
 
 		srv := releaseAssets(t, "v2.0.0", binBytes, "")
-		target := filepath.Join(t.TempDir(), "glance")
-		_ = os.WriteFile(target, []byte("#!/bin/sh\necho OLD\n"), 0o755)
+		target := filepath.Join(t.TempDir(), "glance"+exeSuffix())
+		_ = os.WriteFile(target, oldBytes, 0o755)
+
+		running := exec.Command(target, "hold")
+		stdin, _ := running.StdinPipe()
+		if err := running.Start(); err != nil {
+			t.Fatalf("start old binary: %v", err)
+		}
+		defer func() { _ = stdin.Close(); _ = running.Wait() }()
 
 		if err := downloadAndSwap(srv.URL, "v2.0.0", target); err != nil {
-			t.Fatalf("downloadAndSwap: %v", err)
+			t.Fatalf("downloadAndSwap over a running binary: %v", err)
 		}
 		out, err := exec.Command(target).Output()
 		if err != nil {
@@ -140,8 +155,15 @@ func TestDownloadAndSwap(t *testing.T) {
 	})
 }
 
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
 func TestUpdateStateRoundTrip(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	if got := readState(); got != (UpdateState{}) {
 		t.Fatalf("empty state = %+v", got)
 	}

@@ -15,13 +15,12 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
 // Self-update: download the latest release asset, verify its sha256, and rename(2) over the
-// running binary. No staged "apply next run" step (darwin/linux only, where rename over a running
-// executable is safe - the running process keeps its inode).
+// running binary. No staged "apply next run" step: on darwin/linux the running process keeps its
+// inode; Windows refuses to overwrite a running .exe but allows renaming it aside first.
 
 func statePath() string { return filepath.Join(configDir(), "update.json") }
 
@@ -163,12 +162,29 @@ func downloadAndSwap(base, tag, execPath string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	if runtime.GOOS == "windows" {
+		old := oldExePath(execPath)
+		_ = os.Remove(old) // a previous swap's leftover; fails harmlessly if that process still runs
+		if err := os.Rename(execPath, old); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, execPath); err != nil {
+			_ = os.Rename(old, execPath)
+			_ = os.Remove(tmp)
+			return err
+		}
+		return nil
+	}
 	if err := os.Rename(tmp, execPath); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
 }
+
+// Where a Windows swap parks the replaced (possibly still running) binary until the next run removes it.
+func oldExePath(execPath string) string { return execPath + ".old" }
 
 // The new binary embeds a matching SKILL.md - refresh it so agent docs track the CLI. Best-effort.
 func refreshSkill(execPath string) {
@@ -232,6 +248,9 @@ func (c *client) upgradeCmd(argv []string) error {
 // Fire-and-forget: stamp the TTL, then hand off to a detached `upgrade --quiet` and return
 // immediately - the user's command never waits on the network.
 func maybeAutoUpdate() {
+	if exe, err := os.Executable(); err == nil && runtime.GOOS == "windows" && isInstalledBinary() {
+		_ = os.Remove(oldExePath(exe)) // a past swap's leftover, now that its process has exited
+	}
 	if os.Getenv("GLANCE_NO_UPDATE") != "" || os.Getenv("CI") != "" {
 		return
 	}
@@ -250,8 +269,8 @@ func maybeAutoUpdate() {
 		return
 	}
 	cmd := exec.Command(exe, "upgrade", "--quiet")
-	cmd.Stderr = os.Stderr                                // the "newer release, can't write" notice surfaces on the user's terminal
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // detach from this process group
+	cmd.Stderr = os.Stderr // the "newer release, can't write" notice surfaces on the user's terminal
+	cmd.SysProcAttr = detachAttr()
 	if err := cmd.Start(); err == nil && cmd.Process != nil {
 		_ = cmd.Process.Release()
 	}

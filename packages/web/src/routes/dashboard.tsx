@@ -605,6 +605,7 @@ function NewMenu({ spaces }: { spaces: SpaceSummary[] }) {
 function InstallDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const installCmd = `curl -fsSL ${origin}/api/install | sh`
+  const windowsCmd = `irm ${origin}/api/install.ps1 | iex`
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
@@ -616,7 +617,11 @@ function InstallDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
           <code className="min-w-0 flex-1 truncate font-mono text-code-foreground text-sm">{installCmd}</code>
           <CopyButton text={installCmd} label="Copy" copiedMessage="Install command copied" />
         </div>
-        <p className="text-muted-foreground text-xs">Installs to ~/.local/bin/glance.</p>
+        <p className="text-muted-foreground text-xs">Installs to ~/.local/bin/glance. On Windows, in PowerShell:</p>
+        <div className="flex items-center gap-2 rounded-md border bg-code p-2">
+          <code className="min-w-0 flex-1 truncate font-mono text-code-foreground text-sm">{windowsCmd}</code>
+          <CopyButton text={windowsCmd} label="Copy" copiedMessage="Install command copied" />
+        </div>
       </DialogContent>
     </Dialog>
   )

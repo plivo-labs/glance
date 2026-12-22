@@ -17,10 +17,10 @@ jobs:
         with:
           go-version: '1.26'
 
-      # The CLI is a stdlib-only Go program. All 4 darwin/linux x arm64/x64 targets cross-compile
+      # The CLI is a stdlib-only Go program. All 5 targets (darwin/linux x arm64/x64, windows x64) cross-compile
       # from this one runner via GOOS/GOARCH - no bun, no cross toolchain, no per-OS runners. Asset
       # names (glance-<arch>-<os>) + the gz + .sha256 contract match the old bun build exactly, so
-      # install.sh and the CLI self-update path are unchanged.
+      # install.sh and the CLI self-update path read every target the same way.
       - name: Build standalone binaries
         working-directory: packages/cli
         run: |
@@ -39,6 +39,7 @@ jobs:
           darwin amd64 glance-x64-darwin
           linux  arm64 glance-arm64-linux
           linux  amd64 glance-x64-linux
+          windows amd64 glance-x64-windows
           EOF
 
       - name: Publish release
