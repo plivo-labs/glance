@@ -34,8 +34,9 @@ permissions:
 
 jobs:
   deploy:
-    # workflow_dispatch can target any branch; only main ever deploys.
-    if: github.ref == 'refs/heads/main'
+    # workflow_dispatch can target any branch; only main ever deploys. A repository without the
+    # deploy variables (CF_ACCOUNT_ID) skips the job, so a fork deploys only once it is configured.
+    if: github.ref == 'refs/heads/main' && vars.CF_ACCOUNT_ID != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
