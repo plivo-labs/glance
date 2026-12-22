@@ -271,6 +271,27 @@ describe('OIDC sign-in routes', () => {
     expect(await db.select().from(users)).toHaveLength(0)
   })
 
+  test('an error from the provider (user not assigned) is logged and shown as denied, without an exchange', async () => {
+    const { app, env, db } = setup()
+    const warnings: string[] = []
+    const realWarn = console.warn
+    console.warn = (m: string) => warnings.push(m)
+    try {
+      const res = await app.request(
+        '/api/auth/oidc/callback?error=access_denied&error_description=User+is+not+assigned+to+the+client+application.&state=x',
+        {},
+        env,
+      )
+      expect(res.headers.get('location')).toBe('/login?error=denied')
+    } finally {
+      console.warn = realWarn
+    }
+    expect(warnings[0]).toContain('access_denied')
+    expect(warnings[0]).toContain('not assigned')
+    expect(tokenRequests).toHaveLength(0)
+    expect(await db.select().from(users)).toHaveLength(0)
+  })
+
   test('a callback whose state does not match the cookie is refused before any exchange', async () => {
     const { app, env } = setup()
     const start = await app.request('/api/auth/oidc', {}, env)
