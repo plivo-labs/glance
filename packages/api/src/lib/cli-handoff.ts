@@ -12,12 +12,13 @@
 // - the account's email is in CLI_HANDOFF_DOMAIN and the sign-in proved the mailbox.
 //
 // What the target accepts: a pass signed with the shared secret, addressed to its own APP_URL,
-// unexpired and not used before, for an account that already exists there and whose CLI access was
+// unexpired and not used before, for a non-admin account that already exists there and whose CLI access was
 // never revoked. A pass never creates an account.
 
 import { envText } from './env'
 
-export const HANDOFF_TTL_SECONDS = 300
+/** The CLI trades a pass within a second or two of getting it, so a minute is plenty. */
+export const HANDOFF_TTL_SECONDS = 60
 
 export type HandoffClaims = {
   v: 1

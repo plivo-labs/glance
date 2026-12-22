@@ -195,7 +195,9 @@ People who signed the CLI in to the old address keep using it after the handover
 | Old address | `CLI_HANDOFF_TO` | the new instance, for example `https://internal.yourcompany.com` |
 | Old address | `CLI_HANDOFF_DOMAIN` | the email domain that moved, for example `yourcompany.com` |
 
-Once a day at most, the CLI asks the old instance whether its account moved. Only a `glance login` token for a proven mailbox in that domain gets a pass: a short-lived (5 minute), single-use pass signed with the shared secret. The CLI trades it on the new instance for a CLI token for the same account, saves it, and prints a short note. The new instance never creates an account this way, and refuses an address outside its own `ALLOWED_HD` or one whose CLI access was revoked.
+Once a day at most, the CLI asks the old instance whether its account moved. Only a `glance login` token for a proven mailbox in that domain gets a pass: a short-lived (1 minute), single-use pass signed with the shared secret. The CLI trades it on the new instance for a CLI token for the same account, saves it, and prints a short note. The new instance never creates an account this way, and refuses an address outside its own `ALLOWED_HD`, one whose CLI access was revoked, and any admin account (an admin runs `glance login` once instead).
+
+Anyone who holds `CLI_HANDOFF_SECRET` can get CLI access as any non-admin account on the new instance, so treat it like a signing key: generate it, set it as a secret on the two workers, and keep it nowhere else. Remove all three settings once everyone has moved.
 
 The CLI moves once only, and never when `GLANCE_TOKEN` is set. Someone who wants to publish on the old address on purpose uses an API key from its `/settings/keys`, as the note says. Leave the settings off, or remove them, and nothing changes.
 

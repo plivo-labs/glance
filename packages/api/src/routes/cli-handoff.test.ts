@@ -164,6 +164,45 @@ describe('POST /cli/handoff (target)', () => {
     expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(403)
   })
 
+  test('never an admin account: by role, or by SUPERADMIN_EMAIL', async () => {
+    const t = target()
+    await seedUser(t.db, { email: 'root@example.com', role: 'superadmin' })
+    const { handoff: byRole } = await passFor('root@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(byRole))).status).toBe(403)
+
+    // The configured superadmin address, even while its row still says member.
+    await seedUser(t.db, { email: 'owner@example.com' })
+    const { handoff: byEmail } = await passFor('owner@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(byEmail))).status).toBe(403)
+    expect([...t.kv.store.keys()].filter((k) => k.startsWith('cli:'))).toEqual([])
+  })
+
+  test('a request without a genuine pass writes nothing', async () => {
+    const t = target()
+    await seedUser(t.db, { email: 'ada@example.com' })
+    const now = Math.floor(Date.now() / 1000)
+    const claims = {
+      v: 1 as const,
+      email: 'ada@example.com',
+      iss: SOURCE_URL,
+      aud: TARGET_URL,
+      exp: now + 30,
+      jti: crypto.randomUUID(),
+    }
+    const forged = await signHandoff('z'.repeat(40), claims)
+    for (const body of [forged, 'garbage', '', 42, undefined]) {
+      expect((await t.req('/api/auth/cli/handoff', post(body))).status).toBe(401)
+    }
+    expect(t.kv.store.size).toBe(0)
+    // A genuine one leaves exactly the used-pass mark and the new token (plus its index entry).
+    const { handoff } = await passFor('ada@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(200)
+    const keys = [...t.kv.store.keys()]
+    expect(keys.filter((k) => k.startsWith('cli_handoff:')).length).toBe(1)
+    expect(keys.filter((k) => k.startsWith('cli:')).length).toBe(1)
+    expect(keys.some((k) => k.startsWith('cli_start_rl:'))).toBe(false)
+  })
+
   test("refuses an email outside the target's own sign-in domain", async () => {
     const t = target({ ALLOWED_HD: 'other.com' })
     await seedUser(t.db, { email: 'ada@example.com' })

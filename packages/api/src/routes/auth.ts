@@ -452,13 +452,14 @@ auth.get('/cli/handoff', requireAuth, async (c) => {
 
 // Target instance: trade a pass from the source for a CLI token here. The account must already
 // exist here and be allowed to sign in; a pass works once.
+//
+// The route takes no credential, so the signature is checked before anything is read or written:
+// a request without a genuine pass touches neither KV nor the database. There is no rate limit for
+// the same reason (a counter would be a KV write per anonymous request), and a pass cannot be guessed.
 auth.post('/cli/handoff', classicCliLogin, async (c) => {
   const secret = handoffSecret(c.env)
   if (!secret) return c.json({ error: 'not_found' }, 404)
   const kv = c.env.GLANCE_SESSIONS
-  const ip = c.req.header('CF-Connecting-IP') ?? 'unknown'
-  // Generous: a pass cannot be guessed, and many people behind one office address may move at once.
-  if (await isCliStartRateLimited(kv, `handoff:${ip}`, 120, 60)) return c.json({ error: 'rate_limited' }, 429)
 
   const body = await c.req.json<{ handoff?: unknown }>().catch(() => ({}) as { handoff?: unknown })
   const now = Math.floor(Date.now() / 1000)
@@ -480,6 +481,9 @@ auth.post('/cli/handoff', classicCliLogin, async (c) => {
     .limit(1)
   // No account here, or its CLI access was revoked (offboarding): the person signs in normally.
   if (!row || row.cliRevokedAt !== null) return c.json({ error: 'forbidden' }, 403)
+  // Never an admin: the shared secret must not be able to mint admin access. They run `glance login`.
+  const isAdmin = row.role !== 'member' || row.email.toLowerCase() === envText(c.env.SUPERADMIN_EMAIL).toLowerCase()
+  if (isAdmin) return c.json({ error: 'forbidden' }, 403)
   const accessToken = await createCliToken(c, toSessionUser(row))
   return c.json({ accessToken, apiUrl: new URL(c.env.APP_URL).origin }, 200, { 'cache-control': 'no-store' })
 })
