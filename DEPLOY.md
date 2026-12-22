@@ -185,6 +185,20 @@ Page requests only reach the worker if `run_worker_first` covers them. On the in
 "run_worker_first": ["/*", "!/assets/*"]
 ```
 
+### Moving CLI logins to the new instance
+
+People who signed the CLI in to the old address keep using it after the handover unless they run `glance login` again. Three settings move them over on their next command, with nothing for them to do:
+
+| Where | Setting | Value |
+|---|---|---|
+| Both instances | `CLI_HANDOFF_SECRET` (secret) | the same random string, at least 32 characters (`openssl rand -hex 32`) |
+| Old address | `CLI_HANDOFF_TO` | the new instance, for example `https://internal.yourcompany.com` |
+| Old address | `CLI_HANDOFF_DOMAIN` | the email domain that moved, for example `yourcompany.com` |
+
+Once a day at most, the CLI asks the old instance whether its account moved. Only a `glance login` token for a proven mailbox in that domain gets a pass: a short-lived (5 minute), single-use pass signed with the shared secret. The CLI trades it on the new instance for a CLI token for the same account, saves it, and prints a short note. The new instance never creates an account this way, and refuses an address outside its own `ALLOWED_HD` or one whose CLI access was revoked.
+
+The CLI moves once only, and never when `GLANCE_TOKEN` is set. Someone who wants to publish on the old address on purpose uses an API key from its `/settings/keys`, as the note says. Leave the settings off, or remove them, and nothing changes.
+
 ## OIDC sign-in (optional)
 
 Any OpenID Connect provider (Okta, Microsoft Entra ID, Keycloak, Authentik, …) can sign people in, next to or instead of Google. Register a web application with redirect URI `https://glance.<your-subdomain>.workers.dev/api/auth/oidc/callback`, then:

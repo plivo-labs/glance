@@ -1,0 +1,162 @@
+// CLI handoff between two Glance instances that trust each other.
+//
+// When a company moves its people from one instance (the "source") to another (the "target"), a
+// CLI that still points at the source should follow on its own, without its user signing in again.
+// The source hands such a CLI a short-lived pass that names the account; the target checks the pass
+// and mints its own CLI token for the same account. Both instances share CLI_HANDOFF_SECRET.
+//
+// Who gets a pass (source side, all must hold):
+// - CLI_HANDOFF_TO, CLI_HANDOFF_DOMAIN and CLI_HANDOFF_SECRET are set;
+// - the caller signed in with `glance login` (a CLI token). An API key never gets one: using a key
+//   on the source is how someone publishes there on purpose;
+// - the account's email is in CLI_HANDOFF_DOMAIN and the sign-in proved the mailbox.
+//
+// What the target accepts: a pass signed with the shared secret, addressed to its own APP_URL,
+// unexpired and not used before, for an account that already exists there and whose CLI access was
+// never revoked. A pass never creates an account.
+
+import { envText } from './env'
+
+export const HANDOFF_TTL_SECONDS = 300
+
+export type HandoffClaims = {
+  v: 1
+  /** Account email, lowercase. */
+  email: string
+  /** Origin of the instance that issued the pass. */
+  iss: string
+  /** Origin of the instance the pass is for. */
+  aud: string
+  /** Expiry, unix seconds. */
+  exp: number
+  /** Single-use id. */
+  jti: string
+}
+
+type HandoffEnv = {
+  APP_URL: string
+  CLI_HANDOFF_TO?: string
+  CLI_HANDOFF_DOMAIN?: string
+  CLI_HANDOFF_SECRET?: string
+}
+
+/** Minimum secret length, so a placeholder like "x" can't switch the feature on. */
+const MIN_SECRET = 32
+
+function readSecret(env: HandoffEnv): string | null {
+  const s = envText(env.CLI_HANDOFF_SECRET)
+  return s.length >= MIN_SECRET ? s : null
+}
+
+function originOf(url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocalHost(u.hostname))) return null
+    return u.origin
+  } catch {
+    return null
+  }
+}
+
+const isLocalHost = (h: string) => h === 'localhost' || h === '127.0.0.1'
+
+/** Source side: where to send CLIs, or null when this instance hands nothing off. */
+export function handoffTarget(env: HandoffEnv): { to: string; domain: string; secret: string } | null {
+  const secret = readSecret(env)
+  const to = originOf(envText(env.CLI_HANDOFF_TO))
+  const domain = envText(env.CLI_HANDOFF_DOMAIN).toLowerCase()
+  if (!secret || !to || !domain || domain === '*') return null
+  const self = originOf(env.APP_URL)
+  if (to === self) return null // never hand off to ourselves
+  return { to, domain, secret }
+}
+
+/** Target side: the shared secret, or null when this instance accepts no passes. */
+export function handoffSecret(env: HandoffEnv): string | null {
+  return readSecret(env)
+}
+
+/** Source side: does this caller get a pass? */
+export function handoffEligible(
+  credentialKind: 'session' | 'cli' | 'key',
+  user: { email: string; mailboxProven?: true },
+  domain: string,
+): boolean {
+  if (credentialKind !== 'cli') return false
+  if (user.mailboxProven !== true) return false
+  const email = user.email.toLowerCase()
+  return email.slice(email.lastIndexOf('@') + 1) === domain
+}
+
+const enc = new TextEncoder()
+
+function b64url(bytes: Uint8Array): string {
+  let s = ''
+  for (const b of bytes) s += String.fromCharCode(b)
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function fromB64url(s: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]*$/.test(s)) return null
+  try {
+    const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4))
+    return Uint8Array.from(bin, (ch) => ch.charCodeAt(0))
+  } catch {
+    return null
+  }
+}
+
+function hmacKey(secret: string, usage: 'sign' | 'verify'): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [usage])
+}
+
+/** `<payload>.<signature>`, both base64url. */
+export async function signHandoff(secret: string, claims: HandoffClaims): Promise<string> {
+  const payload = b64url(enc.encode(JSON.stringify(claims)))
+  const sig = await crypto.subtle.sign('HMAC', await hmacKey(secret, 'sign'), enc.encode(payload))
+  return `${payload}.${b64url(new Uint8Array(sig))}`
+}
+
+/** The claims of a genuine, unexpired pass addressed to `audience`, or null. Does not check reuse. */
+export async function verifyHandoff(
+  secret: string,
+  token: string,
+  audience: string,
+  nowSeconds: number,
+): Promise<HandoffClaims | null> {
+  if (typeof token !== 'string' || token.length > 4096) return null
+  const parts = token.split('.')
+  if (parts.length !== 2) return null
+  const [payload, sigText] = parts
+  const sig = fromB64url(sigText)
+  if (!sig) return null
+  const ok = await crypto.subtle.verify('HMAC', await hmacKey(secret, 'verify'), sig, enc.encode(payload))
+  if (!ok) return null
+  const raw = fromB64url(payload)
+  if (!raw) return null
+  let claims: HandoffClaims
+  try {
+    claims = JSON.parse(new TextDecoder().decode(raw)) as HandoffClaims
+  } catch {
+    return null
+  }
+  if (claims?.v !== 1) return null
+  if (typeof claims.email !== 'string' || !claims.email.includes('@')) return null
+  if (typeof claims.jti !== 'string' || claims.jti.length < 16) return null
+  if (typeof claims.exp !== 'number' || claims.exp <= nowSeconds) return null
+  if (claims.exp > nowSeconds + HANDOFF_TTL_SECONDS + 60) return null // no long-lived passes
+  if (originOf(audience) === null || claims.aud !== originOf(audience)) return null
+  return claims
+}
+
+/** Source side: a fresh pass for `email`. */
+export function handoffClaims(env: HandoffEnv, to: string, email: string, nowSeconds: number): HandoffClaims {
+  return {
+    v: 1,
+    email: email.toLowerCase(),
+    iss: originOf(env.APP_URL) ?? env.APP_URL,
+    aud: to,
+    exp: nowSeconds + HANDOFF_TTL_SECONDS,
+    jti: crypto.randomUUID(),
+  }
+}

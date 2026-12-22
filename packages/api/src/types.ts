@@ -104,6 +104,13 @@ export interface Bindings {
   // the slugs listed under the `moved_spaces` KV key redirect there and cannot be taken here.
   // See lib/moved-spaces.ts.
   MOVED_SPACES_ORIGIN?: string
+  // Optional CLI handoff between two instances that share CLI_HANDOFF_SECRET (32+ chars). On the
+  // instance people moved AWAY from, CLI_HANDOFF_TO (the other instance's URL) and
+  // CLI_HANDOFF_DOMAIN (whose accounts moved) make a `glance login` CLI follow on its own. The
+  // instance they moved TO needs only the secret. See lib/cli-handoff.ts.
+  CLI_HANDOFF_TO?: string
+  CLI_HANDOFF_DOMAIN?: string
+  CLI_HANDOFF_SECRET?: string
   // Optional links shown on the login page. Each must be an http(s) URL; unset → not shown.
   PRIVACY_URL?: string
   TERMS_URL?: string

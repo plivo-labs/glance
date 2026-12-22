@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 )
 
 // Glance CLI - deploy folders to Glance from the terminal.
@@ -50,7 +51,7 @@ var authedCmds = map[string]func(*client, []string) error{
 func dispatch(cmd string, rest []string) error {
 	switch cmd {
 	case "login":
-		return newClient(apiBase(), "", os.Stdout).login()
+		return newClient(loginBase(), "", os.Stdout).login()
 	case "version":
 		fmt.Println(version)
 		return nil
@@ -82,6 +83,8 @@ func dispatch(cmd string, rest []string) error {
 		// then fail every request with `unsupported protocol scheme ""`. apiBase()'s local-dev
 		// fallback keeps the clean "Not logged in" path intact when neither is set: the base is
 		// non-empty, the token is not, and requireAuth() catches it.
+		// Follow a moved account first (handoff.go), so the command runs on the new instance.
+		newClient(apiBase(), apiToken(), os.Stdout).maybeHandoff(time.Now())
 		return run(newClient(apiBase(), apiToken(), os.Stdout), rest)
 	}
 	printHelp()

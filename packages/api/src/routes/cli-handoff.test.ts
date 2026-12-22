@@ -1,0 +1,179 @@
+import { describe, expect, test } from 'bun:test'
+import { Hono } from 'hono'
+import { eq } from 'drizzle-orm'
+import { users } from '../db/schema'
+import { generateApiKey, hashApiKey } from '../lib/api-key'
+import { signHandoff, verifyHandoff } from '../lib/cli-handoff'
+import { makeDb, makeKv, seedApiKey, seedUser } from '../test/harness'
+import type { AppEnv, SessionUser } from '../types'
+import { auth } from './auth'
+
+// Two instances in one test: SOURCE (people moved away from it) and TARGET (they moved to it).
+const SHARED_SECRET = 'k'.repeat(40)
+const SOURCE_URL = 'https://public.example.com'
+const TARGET_URL = 'https://team.example.com'
+
+function instance(env: Record<string, unknown>) {
+  const db = makeDb()
+  const kv = makeKv()
+  const bindings = {
+    SESSION_SECRET: 's',
+    SUPERADMIN_EMAIL: 'owner@example.com',
+    GLANCE_SESSIONS: kv,
+    ...env,
+  } as unknown as AppEnv['Bindings']
+  const app = new Hono<AppEnv>()
+  app.use('*', async (c, next) => {
+    c.set('db', db)
+    await next()
+  })
+  app.route('/api/auth', auth)
+  const req = (path: string, init: RequestInit = {}) => app.request(path, init, bindings)
+  /** A `glance login` token for this user, stored the way /cli/approve stores it. */
+  const cliToken = async (user: SessionUser) => {
+    const token = crypto.randomUUID()
+    await kv.put(`cli:${token}`, JSON.stringify(user))
+    return token
+  }
+  return { db, kv, req, cliToken }
+}
+
+const source = (extra: Record<string, unknown> = {}) =>
+  instance({
+    APP_URL: SOURCE_URL,
+    ALLOWED_HD: '*',
+    CLI_HANDOFF_TO: TARGET_URL,
+    CLI_HANDOFF_DOMAIN: 'example.com',
+    CLI_HANDOFF_SECRET: SHARED_SECRET,
+    ...extra,
+  })
+const target = (extra: Record<string, unknown> = {}) =>
+  instance({ APP_URL: TARGET_URL, ALLOWED_HD: 'example.com', CLI_HANDOFF_SECRET: SHARED_SECRET, ...extra })
+
+const bearer = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } })
+const post = (handoff: unknown) => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ handoff }),
+})
+
+async function passFor(email: string) {
+  const s = source()
+  const id = await seedUser(s.db, { email })
+  const token = await s.cliToken({ id, email, name: null, role: 'member', mailboxProven: true })
+  const res = await s.req('/api/auth/cli/handoff', bearer(token))
+  return (await res.json()) as { movedTo: string; handoff: string }
+}
+
+describe('GET /cli/handoff (source)', () => {
+  test('a glance-login CLI in the moved domain gets a pass for the target', async () => {
+    const s = source()
+    const id = await seedUser(s.db, { email: 'ada@example.com' })
+    const token = await s.cliToken({ id, email: 'ada@example.com', name: 'Ada', role: 'member', mailboxProven: true })
+    const res = await s.req('/api/auth/cli/handoff', bearer(token))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    const body = (await res.json()) as { movedTo: string; handoff: string }
+    expect(body.movedTo).toBe(TARGET_URL)
+    const claims = await verifyHandoff(SHARED_SECRET, body.handoff, TARGET_URL, Math.floor(Date.now() / 1000))
+    expect(claims?.email).toBe('ada@example.com')
+    expect(claims?.iss).toBe(SOURCE_URL)
+  })
+
+  test('an API key never gets a pass (that is how people publish here on purpose)', async () => {
+    const s = source()
+    const id = await seedUser(s.db, { email: 'vi@example.com' })
+    const key = generateApiKey()
+    await seedApiKey(s.db, { userId: id, hash: await hashApiKey(key) })
+    const res = await s.req('/api/auth/cli/handoff', bearer(key))
+    expect(res.status).toBe(204)
+  })
+
+  test('nothing for another domain, an unproven mailbox, or when not configured', async () => {
+    const s = source()
+    const other = await seedUser(s.db, { email: 'sam@other.com' })
+    const t1 = await s.cliToken({ id: other, email: 'sam@other.com', name: null, role: 'member', mailboxProven: true })
+    expect((await s.req('/api/auth/cli/handoff', bearer(t1))).status).toBe(204)
+
+    const unproven = await seedUser(s.db, { email: 'bo@example.com' })
+    const t2 = await s.cliToken({ id: unproven, email: 'bo@example.com', name: null, role: 'member' })
+    expect((await s.req('/api/auth/cli/handoff', bearer(t2))).status).toBe(204)
+
+    const off = source({ CLI_HANDOFF_TO: undefined })
+    const id = await seedUser(off.db, { email: 'ada@example.com' })
+    const t3 = await off.cliToken({ id, email: 'ada@example.com', name: null, role: 'member', mailboxProven: true })
+    expect((await off.req('/api/auth/cli/handoff', bearer(t3))).status).toBe(204)
+  })
+
+  test('needs a credential', async () => {
+    expect((await source().req('/api/auth/cli/handoff')).status).toBe(401)
+  })
+})
+
+describe('POST /cli/handoff (target)', () => {
+  test('a pass from the source becomes a working CLI token for the same account', async () => {
+    const t = target()
+    await seedUser(t.db, { id: 'team-ada', email: 'ada@example.com', name: 'Ada' })
+    const { handoff } = await passFor('ada@example.com')
+    const res = await t.req('/api/auth/cli/handoff', post(handoff))
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { accessToken: string; apiUrl: string }
+    expect(body.apiUrl).toBe(TARGET_URL)
+    const me = await t.req('/api/auth/me', bearer(body.accessToken))
+    expect(me.status).toBe(200)
+    expect(await me.json()).toMatchObject({ id: 'team-ada', email: 'ada@example.com' })
+  })
+
+  test('a pass works once', async () => {
+    const t = target()
+    await seedUser(t.db, { email: 'ada@example.com' })
+    const { handoff } = await passFor('ada@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(200)
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(401)
+  })
+
+  test('refuses a pass signed with another secret or meant for another instance', async () => {
+    const t = target()
+    await seedUser(t.db, { email: 'ada@example.com' })
+    const now = Math.floor(Date.now() / 1000)
+    const claims = {
+      v: 1 as const,
+      email: 'ada@example.com',
+      iss: SOURCE_URL,
+      aud: TARGET_URL,
+      exp: now + 60,
+      jti: crypto.randomUUID(),
+    }
+    const wrongSecret = await signHandoff('z'.repeat(40), claims)
+    expect((await t.req('/api/auth/cli/handoff', post(wrongSecret))).status).toBe(401)
+    const elsewhere = await signHandoff(SHARED_SECRET, { ...claims, aud: 'https://elsewhere.example.com' })
+    expect((await t.req('/api/auth/cli/handoff', post(elsewhere))).status).toBe(401)
+    expect((await t.req('/api/auth/cli/handoff', post(42))).status).toBe(401)
+    expect((await t.req('/api/auth/cli/handoff', post(undefined))).status).toBe(401)
+  })
+
+  test('never creates an account, and refuses one whose CLI access was revoked', async () => {
+    const t = target()
+    const { handoff: nobody } = await passFor('new@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(nobody))).status).toBe(403)
+    expect(await t.db.select().from(users).where(eq(users.email, 'new@example.com'))).toEqual([])
+
+    const id = await seedUser(t.db, { email: 'left@example.com' })
+    await t.db.update(users).set({ cliRevokedAt: 1 }).where(eq(users.id, id))
+    const { handoff } = await passFor('left@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(403)
+  })
+
+  test("refuses an email outside the target's own sign-in domain", async () => {
+    const t = target({ ALLOWED_HD: 'other.com' })
+    await seedUser(t.db, { email: 'ada@example.com' })
+    const { handoff } = await passFor('ada@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(403)
+  })
+
+  test('404 when the instance accepts no passes', async () => {
+    const t = target({ CLI_HANDOFF_SECRET: undefined })
+    const { handoff } = await passFor('ada@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(404)
+  })
+})
