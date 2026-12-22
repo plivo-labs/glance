@@ -19,11 +19,21 @@ describe('shared-backend routes on the root app', () => {
     expect(body).toContain('__GLANCE_DB__')
   })
 
-  test('/api/install.ps1 defaults GLANCE_API_URL to this origin', async () => {
-    const res = await worker.fetch(new Request('https://glance.example.com/api/install.ps1'), ENV)
+  // Behind CloudFront the worker sees its *.workers.dev host; the installers must still hand out APP_URL.
+  test('/api/install defaults GLANCE_API_URL to APP_URL, not the request host', async () => {
+    const res = await worker.fetch(new Request('https://glance.acme.workers.dev/api/install'), ENV)
+    expect(res.status).toBe(200)
+    const body = await res.text()
+    expect(body).toContain('GLANCE_API_URL:-https://glance.example.com}"')
+    expect(body).not.toContain('workers.dev')
+  })
+
+  test('/api/install.ps1 defaults GLANCE_API_URL to APP_URL, not the request host', async () => {
+    const res = await worker.fetch(new Request('https://glance.acme.workers.dev/api/install.ps1'), ENV)
     expect(res.status).toBe(200)
     const body = await res.text()
     expect(body).toContain("$apiUrl = if ($env:GLANCE_API_URL) { $env:GLANCE_API_URL } else { 'https://glance.example.com' }")
+    expect(body).not.toContain('workers.dev')
     expect(body).toContain('skill install')
   })
 
