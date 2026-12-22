@@ -33,10 +33,10 @@ The CLI keeps **one login**: one instance address and one token. To publish to a
 
 ```bash
 glance deploy ./report                    # the instance you are logged in to
-GLANCE_API_URL=https://<other-instance> GLANCE_TOKEN=glk_... glance deploy ./report   # the other one
+GLANCE_API_URL=https://<other-instance> GLANCE_TOKEN="$(cat ~/.glance/other.key)" glance deploy ./report   # the other one
 ```
 
-- Create the key once in the browser, at `/settings/keys` on the other instance.
+- Create the key once in the browser, at `/settings/keys` on the other instance, and save it in a file only you can read (`chmod 600 ~/.glance/other.key`). Read it from the file as above; never type the key into the command, or it stays in the shell history.
 - Set both variables on the command itself. Do not `export` them or put them in a shell profile, or every later command goes to the other instance.
 - A key cannot delete a site; delete from that instance's web app.
 - If the user has two instances and it is not clear which one a page is for, ask before deploying. Never send a page to the public one on a guess.
