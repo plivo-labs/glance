@@ -5,6 +5,7 @@ import type { RootData } from '@/lib/notifications'
 import { api } from '@/lib/api'
 import { toggleTheme, useTheme } from '@/components/theme'
 import { CommandPalette } from '@/components/CommandPalette'
+import { GithubGlyph, REPO_URL } from '@/components/github'
 import { HelpButton } from '@/components/HelpButton'
 import { BrandMark, ByPlivo } from '@/components/states'
 import { NotificationsBell } from '@/components/NotificationsBell'
@@ -91,6 +92,11 @@ export function AppShell() {
             </Button>
             <Button variant="ghost" size="icon" onClick={toggleTheme} aria-label="Toggle theme" title="Toggle theme">
               {theme === 'dark' ? <Moon className="size-4" /> : <Sun className="size-4" />}
+            </Button>
+            <Button variant="ghost" size="icon" asChild>
+              <a href={REPO_URL} target="_blank" rel="noreferrer" aria-label="Glance on GitHub" title="Glance on GitHub">
+                <GithubGlyph className="size-4" />
+              </a>
             </Button>
             {user && <HelpButton />}
             {user && <WhatsNewButton whatsNew={whatsNew} />}

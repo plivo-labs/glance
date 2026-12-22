@@ -86,12 +86,13 @@ app.use('*', (c, next) =>
   })(c, next),
 )
 // Public installer: serves the repo-root install.sh (single source via build:install) with
-// GLANCE_API_URL defaulted to THIS origin, so `curl -fsSL <origin>/api/install | sh` lands a CLI
-// already pointed here — no env to set. Registered BEFORE the /api/* guards: it needs no DB and
+// GLANCE_API_URL defaulted to this instance's APP_URL, so `curl -fsSL <origin>/api/install | sh`
+// lands a CLI already pointed here — no env to set. APP_URL, not the request URL: behind a proxy
+// (e.g. CloudFront in front of *.workers.dev) the worker sees the origin host, not the public one. Registered BEFORE the /api/* guards: it needs no DB and
 // must accept plain curl (no Origin / no cookie). Lives under /api/* so run_worker_first reaches
 // the worker instead of the SPA asset fallback.
 app.get('/api/install', (c) => {
-  const origin = new URL(c.req.url).origin
+  const origin = new URL(c.env.APP_URL).origin
   const script = INSTALL_SH.replace(
     '#!/bin/sh\nset -eu\n',
     `#!/bin/sh\nset -eu\n\n# Defaulted by ${origin}/api/install — export GLANCE_API_URL before piping to override.\nGLANCE_API_URL="\${GLANCE_API_URL:-${origin}}"\n`,
@@ -99,9 +100,9 @@ app.get('/api/install', (c) => {
   return c.text(script, 200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
 })
 
-// Windows twin of /api/install: `irm <origin>/api/install.ps1 | iex`, same origin defaulting.
+// Windows twin of /api/install: `irm <origin>/api/install.ps1 | iex`, same APP_URL defaulting.
 app.get('/api/install.ps1', (c) => {
-  const origin = new URL(c.req.url).origin
+  const origin = new URL(c.env.APP_URL).origin
   const script = INSTALL_PS1.replace(
     '$apiUrl = $env:GLANCE_API_URL\n',
     `$apiUrl = if ($env:GLANCE_API_URL) { $env:GLANCE_API_URL } else { '${origin}' }\n`,
