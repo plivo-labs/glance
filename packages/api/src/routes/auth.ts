@@ -1,9 +1,9 @@
 import { CodeChallengeMethod, decodeIdToken, generateCodeVerifier, generateState } from 'arctic'
-import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull, lt, or } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie'
-import { events, sites as sitesTable, users } from '../db/schema'
+import { cliHandoffs, events, sites as sitesTable, users } from '../db/schema'
 import { bootstrapSuperadminByEmail, createPersonalSpace, superadminStatus, toSessionUser } from '../db/repo'
 import { NEWEST_RELEASE_DATE } from '../whats-new/catalog'
 import { requireAuth } from '../middleware/auth'
@@ -12,15 +12,7 @@ import { canPublishPublicly, publicSitesEnabled } from '../lib/public-sites'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
 import { MovedSpacesUnavailable, movedSpaces } from '../lib/moved-spaces'
-import {
-  HANDOFF_TTL_SECONDS,
-  handoffClaims,
-  handoffEligible,
-  handoffSecret,
-  handoffTarget,
-  signHandoff,
-  verifyHandoff,
-} from '../lib/cli-handoff'
+import { handoffClaims, handoffSecret, movedTargetFor, signHandoff, verifyHandoff } from '../lib/cli-handoff'
 import {
   acceptedGoogleEmail,
   createGoogle,
@@ -43,7 +35,7 @@ import {
   withUserinfo,
 } from '../lib/oidc'
 import { isOidcSyncEnabled, syncOidcAccess } from '../lib/oidc-access'
-import { cliOidcConfig, isClassicCliOpen, looksLikeJwt } from '../lib/oidc-bearer'
+import { cliOidcConfig, isClassicCliOpen } from '../lib/oidc-bearer'
 import {
   bearerToken,
   createCliToken,
@@ -438,13 +430,11 @@ auth.post('/cli/approve', classicCliLogin, requireAuth, async (c) => {
 
 // Source instance: a pass for a `glance login` CLI whose account moved to the other instance.
 // 204 = nothing to do (not configured here, an API key, another domain, or no mailbox proof).
+// The CLI only asks after requireAuth told it so, with the MOVED_HEADER response header.
 auth.get('/cli/handoff', requireAuth, async (c) => {
-  const target = handoffTarget(c.env)
-  if (!target) return c.body(null, 204)
   const user = c.get('user')
-  if (!handoffEligible(c.get('credential').kind, user, target.domain)) return c.body(null, 204)
-  // Only a token `glance login` minted here, not a provider (OIDC) token, which also reads as 'cli'.
-  if (looksLikeJwt(bearerToken(c) ?? '')) return c.body(null, 204)
+  const target = movedTargetFor(c.env, c.get('credential').kind, user, bearerToken(c))
+  if (!target) return c.body(null, 204)
   const now = Math.floor(Date.now() / 1000)
   const handoff = await signHandoff(target.secret, handoffClaims(c.env, target.to, user.email, now))
   return c.json({ movedTo: target.to, handoff }, 200, { 'cache-control': 'no-store' })
@@ -459,22 +449,27 @@ auth.get('/cli/handoff', requireAuth, async (c) => {
 auth.post('/cli/handoff', classicCliLogin, async (c) => {
   const secret = handoffSecret(c.env)
   if (!secret) return c.json({ error: 'not_found' }, 404)
-  const kv = c.env.GLANCE_SESSIONS
+  const db = c.get('db')
 
   const body = await c.req.json<{ handoff?: unknown }>().catch(() => ({}) as { handoff?: unknown })
   const now = Math.floor(Date.now() / 1000)
   const claims =
     typeof body.handoff === 'string' ? await verifyHandoff(secret, body.handoff, c.env.APP_URL, now) : null
   if (!claims) return c.json({ error: 'invalid_handoff' }, 401)
-  const usedKey = `cli_handoff:${claims.jti}`
-  if (await kv.get(usedKey)) return c.json({ error: 'invalid_handoff' }, 401)
-  await kv.put(usedKey, '1', { expirationTtl: HANDOFF_TTL_SECONDS + 120 })
+  // Single use, atomically: the pass id is a primary key, so of two requests with the same pass
+  // exactly one inserts the row. Marks older than a day (a pass lives a minute) are cleared here.
+  const claimed = await db
+    .insert(cliHandoffs)
+    .values({ jti: claims.jti, usedAt: now })
+    .onConflictDoNothing()
+    .returning({ jti: cliHandoffs.jti })
+  if (claimed.length === 0) return c.json({ error: 'invalid_handoff' }, 401)
+  await db.delete(cliHandoffs).where(lt(cliHandoffs.usedAt, now - 86_400))
 
   const hd = envText(c.env.ALLOWED_HD).toLowerCase()
   const domain = claims.email.slice(claims.email.lastIndexOf('@') + 1)
   if (hd !== '*' && domain !== hd) return c.json({ error: 'forbidden' }, 403)
-  const [row] = await c
-    .get('db')
+  const [row] = await db
     .select({ id: users.id, email: users.email, name: users.name, role: users.role, cliRevokedAt: users.cliRevokedAt })
     .from(users)
     .where(eq(users.email, claims.email.toLowerCase()))

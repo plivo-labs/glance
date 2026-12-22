@@ -17,8 +17,15 @@ import (
 // (GET /api/auth/cli/handoff); the new one trades it for its own token (POST, same path).
 //
 // Rules:
-//   - Asked at most once a day, before an authed command, so the command itself already runs on
-//     the new instance.
+//   - The CLI never asks on its own. The old instance says so with a response header
+//     (X-Glance-Moved-To) on a call the command makes anyway, so an instance that does not use
+//     this costs no request at all.
+//   - If the header arrives on a command's first read, before anything was changed, the CLI
+//     switches right there and the command runs on the new instance (a deploy publishes there).
+//     If the command already changed something, it finishes where it started and the CLI
+//     switches afterwards.
+//   - A switch that did not work (no account on the new instance, say) is tried again at most
+//     once a day.
 //   - Never with GLANCE_TOKEN set: an API key on the command line is how someone publishes to the
 //     old instance on purpose (the server also never gives a key a pass).
 //   - Once only. After a move the CLI never asks again, so a later, deliberate switch back sticks.
@@ -27,6 +34,12 @@ import (
 //     GLANCE_TOKEN is set too.
 
 const handoffCheckEvery = 24 * time.Hour
+
+// movedHeader is set by the instance on responses to a `glance login` token whose account moved.
+const movedHeader = "X-Glance-Moved-To"
+
+// handoffClock is the time source for the once-a-day retry limit (tests replace it).
+var handoffClock = time.Now
 
 type moveState struct {
 	MovedFrom string `json:"movedFrom,omitempty"`
@@ -80,23 +93,39 @@ func validMoveTarget(raw string) bool {
 
 func envTokenSet() bool { return strings.TrimSpace(os.Getenv("GLANCE_TOKEN")) != "" }
 
-// maybeHandoff asks the instance whether this account moved, and if so switches the saved config
-// to the new instance. It never fails the command: any problem leaves everything as it was.
-func (c *client) maybeHandoff(now time.Time) {
+// canFollowMove reports whether this CLI may act on a moved header: a token saved by `glance
+// login` (not GLANCE_TOKEN, not a provider token), not moved before, and no failed try today.
+func (c *client) canFollowMove() bool {
 	if c.token == "" || envTokenSet() {
-		return
+		return false
 	}
 	st := readMoveState()
 	if st.MovedTo != "" {
-		return
+		return false
 	}
-	if st.CheckedAt != 0 && now.Sub(time.Unix(st.CheckedAt, 0)) < handoffCheckEvery {
-		return
+	if st.CheckedAt != 0 && handoffClock().Sub(time.Unix(st.CheckedAt, 0)) < handoffCheckEvery {
+		return false
 	}
 	cfg := readConfig()
-	if cfg == nil || cfg.Oidc != nil || cfg.Token != c.token {
-		return // only a token saved by `glance login`
+	return cfg != nil && cfg.Oidc == nil && cfg.Token == c.token
+}
+
+// finishMove runs after a command: if the instance said this account moved but the command had
+// already changed something there, switch now so the next command runs on the new instance.
+func (c *client) finishMove() {
+	if c.moveHint != "" && c.canFollowMove() {
+		c.handoff(handoffClock())
 	}
+}
+
+// handoff gets a pass from this instance and trades it on the new one, then switches the saved
+// config and this client to it. It reports whether the switch happened, and never fails the
+// command: any problem leaves everything as it was.
+func (c *client) handoff(now time.Time) bool {
+	if !c.canFollowMove() {
+		return false
+	}
+	st := readMoveState()
 	st.CheckedAt = now.Unix()
 	writeMoveState(st)
 
@@ -104,13 +133,13 @@ func (c *client) maybeHandoff(now time.Time) {
 	hc := &http.Client{Timeout: 5 * time.Second}
 	req, err := http.NewRequest("GET", c.baseURL+"/api/auth/cli/handoff", nil)
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("User-Agent", userAgent())
 	resp, err := hc.Do(req)
 	if err != nil {
-		return
+		return false
 	}
 	var pass struct {
 		MovedTo string `json:"movedTo"`
@@ -121,19 +150,19 @@ func (c *client) maybeHandoff(now time.Time) {
 	resp.Body.Close()
 	to := origin(pass.MovedTo)
 	if status != 200 || pass.Handoff == "" || to == "" || to == from || !validMoveTarget(to) {
-		return
+		return false
 	}
 
 	body, _ := json.Marshal(map[string]string{"handoff": pass.Handoff})
 	req, err = http.NewRequest("POST", to+"/api/auth/cli/handoff", bytes.NewReader(body))
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", userAgent())
 	resp, err = hc.Do(req)
 	if err != nil {
-		return
+		return false
 	}
 	var got struct {
 		AccessToken string `json:"accessToken"`
@@ -142,16 +171,18 @@ func (c *client) maybeHandoff(now time.Time) {
 	_ = json.NewDecoder(resp.Body).Decode(&got)
 	resp.Body.Close()
 	if status != 200 || got.AccessToken == "" {
-		return
+		return false
 	}
 	if err := writeConfig(Config{ApiUrl: to, Token: got.AccessToken}); err != nil {
-		return
+		return false
 	}
 	writeMoveState(moveState{MovedFrom: from, MovedTo: to, MovedAt: now.UTC().Format(time.RFC3339), CheckedAt: now.Unix()})
 	fmt.Fprintf(c.errOut, "note: your Glance account moved to %s, so this CLI now uses it.\n", to)
 	// The key is read from a file: typed into the command it would stay in the shell history.
 	fmt.Fprintf(c.errOut, "      To publish on %s on purpose, save an API key from %s/settings/keys in a file, then:\n", from, from)
 	fmt.Fprintf(c.errOut, "      GLANCE_API_URL=%s GLANCE_TOKEN=\"$(cat <key-file>)\" glance deploy <path>\n", from)
+	c.baseURL, c.token, c.moveHint = to, got.AccessToken, ""
+	return true
 }
 
 // movedBase maps a GLANCE_API_URL that names the instance this CLI moved away from to the one it

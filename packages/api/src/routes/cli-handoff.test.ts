@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { Hono } from 'hono'
 import { eq } from 'drizzle-orm'
-import { users } from '../db/schema'
+import { cliHandoffs, users } from '../db/schema'
 import { generateApiKey, hashApiKey } from '../lib/api-key'
-import { signHandoff, verifyHandoff } from '../lib/cli-handoff'
+import { MOVED_HEADER, signHandoff, verifyHandoff } from '../lib/cli-handoff'
 import { makeDb, makeKv, seedApiKey, seedUser } from '../test/harness'
 import type { AppEnv, SessionUser } from '../types'
 import { auth } from './auth'
@@ -110,6 +110,54 @@ describe('GET /cli/handoff (source)', () => {
   })
 })
 
+// The CLI never asks on its own: requireAuth tells it, on a response it already gets.
+describe('the moved header (source)', () => {
+  const me = '/api/auth/me'
+
+  test('set for a glance-login CLI in the moved domain, on any authed response', async () => {
+    const s = source()
+    const id = await seedUser(s.db, { email: 'ada@example.com' })
+    const token = await s.cliToken({ id, email: 'ada@example.com', name: 'Ada', role: 'member', mailboxProven: true })
+    const res = await s.req(me, bearer(token))
+    expect(res.status).toBe(200)
+    expect(res.headers.get(MOVED_HEADER)).toBe(TARGET_URL)
+  })
+
+  test('never for an API key, another domain, an unproven mailbox, or no credential', async () => {
+    const s = source()
+    const id = await seedUser(s.db, { email: 'vi@example.com' })
+    const key = generateApiKey()
+    await seedApiKey(s.db, { userId: id, hash: await hashApiKey(key) })
+    expect((await s.req(me, bearer(key))).headers.get(MOVED_HEADER)).toBeNull()
+
+    const other = await seedUser(s.db, { email: 'sam@other.com' })
+    const t1 = await s.cliToken({ id: other, email: 'sam@other.com', name: null, role: 'member', mailboxProven: true })
+    expect((await s.req(me, bearer(t1))).headers.get(MOVED_HEADER)).toBeNull()
+
+    const unproven = await seedUser(s.db, { email: 'bo@example.com' })
+    const t2 = await s.cliToken({ id: unproven, email: 'bo@example.com', name: null, role: 'member' })
+    expect((await s.req(me, bearer(t2))).headers.get(MOVED_HEADER)).toBeNull()
+
+    expect((await s.req(me)).headers.get(MOVED_HEADER)).toBeNull()
+  })
+
+  test('never on an instance that does not hand off (the target, or nothing set)', async () => {
+    for (const inst of [target(), source({ CLI_HANDOFF_TO: undefined }), source({ CLI_HANDOFF_SECRET: undefined })]) {
+      const id = await seedUser(inst.db, { email: 'ada@example.com' })
+      const token = await inst.cliToken({
+        id,
+        email: 'ada@example.com',
+        name: null,
+        role: 'member',
+        mailboxProven: true,
+      })
+      const res = await inst.req(me, bearer(token))
+      expect(res.status).toBe(200)
+      expect(res.headers.get(MOVED_HEADER)).toBeNull()
+    }
+  })
+})
+
 describe('POST /cli/handoff (target)', () => {
   test('a pass from the source becomes a working CLI token for the same account', async () => {
     const t = target()
@@ -194,13 +242,42 @@ describe('POST /cli/handoff (target)', () => {
       expect((await t.req('/api/auth/cli/handoff', post(body))).status).toBe(401)
     }
     expect(t.kv.store.size).toBe(0)
-    // A genuine one leaves exactly the used-pass mark and the new token (plus its index entry).
+    expect(await t.db.select().from(cliHandoffs)).toEqual([])
+    // A genuine one leaves exactly one used-pass row and the new token.
     const { handoff } = await passFor('ada@example.com')
     expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(200)
+    expect((await t.db.select().from(cliHandoffs)).length).toBe(1)
     const keys = [...t.kv.store.keys()]
-    expect(keys.filter((k) => k.startsWith('cli_handoff:')).length).toBe(1)
     expect(keys.filter((k) => k.startsWith('cli:')).length).toBe(1)
-    expect(keys.some((k) => k.startsWith('cli_start_rl:'))).toBe(false)
+    expect(keys.some((k) => k.startsWith('cli_start_rl:') || k.startsWith('cli_handoff:'))).toBe(false)
+  })
+
+  test('the same pass sent twice at the same instant: exactly one wins', async () => {
+    const t = target()
+    await seedUser(t.db, { email: 'ada@example.com' })
+    const { handoff } = await passFor('ada@example.com')
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => t.req('/api/auth/cli/handoff', post(handoff)).then((r) => r.status)),
+    )
+    expect(results.filter((s) => s === 200).length).toBe(1)
+    expect(results.filter((s) => s === 401).length).toBe(7)
+    expect([...t.kv.store.keys()].filter((k) => k.startsWith('cli:')).length).toBe(1)
+  })
+
+  test('used-pass rows older than a day are cleared', async () => {
+    const t = target()
+    await seedUser(t.db, { email: 'ada@example.com' })
+    const now = Math.floor(Date.now() / 1000)
+    await t.db.insert(cliHandoffs).values([
+      { jti: 'old-pass-0000000000', usedAt: now - 90_000 },
+      { jti: 'recent-pass-0000000', usedAt: now - 60 },
+    ])
+    const { handoff } = await passFor('ada@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(200)
+    const left = (await t.db.select().from(cliHandoffs)).map((r) => r.jti)
+    expect(left).not.toContain('old-pass-0000000000')
+    expect(left).toContain('recent-pass-0000000')
+    expect(left.length).toBe(2)
   })
 
   test("refuses an email outside the target's own sign-in domain", async () => {

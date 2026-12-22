@@ -12,51 +12,63 @@ import (
 	"time"
 )
 
-// twoInstances starts an old instance that hands out a pass and a new one that trades it.
-// oldStatus/newStatus pick their answers; counters record how often each was asked.
+// twoInstances is an old instance that says "this account moved" with the response header and
+// hands out a pass, and a new one that trades the pass. Counters record what each was asked.
 type twoInstances struct {
 	old, new             *httptest.Server
-	oldHits, newHits     int32
+	oldAPI, oldPass      int32 // ordinary API calls / pass requests on the old instance
+	newAPI, newTrade     int32 // ordinary API calls / trades on the new instance
 	oldAuth, newBody     string
+	newAuth              string // bearer the new instance saw on an ordinary call
+	hint                 bool   // old instance sends the moved header
 	oldStatus, newStatus int
 	movedTo              string // what the old one names as the target ("" = the new server)
 }
 
 func startTwo(t *testing.T) *twoInstances {
 	t.Helper()
-	ti := &twoInstances{oldStatus: 200, newStatus: 200}
+	ti := &twoInstances{oldStatus: 200, newStatus: 200, hint: true}
 	ti.new = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&ti.newHits, 1)
-		if r.Method != "POST" || r.URL.Path != "/api/auth/cli/handoff" {
-			w.WriteHeader(404)
+		if r.URL.Path == "/api/auth/cli/handoff" && r.Method == "POST" {
+			atomic.AddInt32(&ti.newTrade, 1)
+			b, _ := io.ReadAll(r.Body)
+			ti.newBody = string(b)
+			w.WriteHeader(ti.newStatus)
+			io.WriteString(w, `{"accessToken":"new_token","apiUrl":"`+ti.new.URL+`"}`)
 			return
 		}
-		b, _ := io.ReadAll(r.Body)
-		ti.newBody = string(b)
-		w.WriteHeader(ti.newStatus)
-		io.WriteString(w, `{"accessToken":"new_token","apiUrl":"`+ti.new.URL+`"}`)
+		atomic.AddInt32(&ti.newAPI, 1)
+		ti.newAuth = r.Header.Get("Authorization")
+		io.WriteString(w, `{"from":"new"}`)
 	}))
 	ti.old = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&ti.oldHits, 1)
-		if r.Method != "GET" || r.URL.Path != "/api/auth/cli/handoff" {
-			w.WriteHeader(404)
-			return
-		}
-		ti.oldAuth = r.Header.Get("Authorization")
 		to := ti.movedTo
 		if to == "" {
 			to = ti.new.URL
 		}
-		w.WriteHeader(ti.oldStatus)
-		if ti.oldStatus == 200 {
-			io.WriteString(w, `{"movedTo":"`+to+`","handoff":"PASS"}`)
+		if r.URL.Path == "/api/auth/cli/handoff" && r.Method == "GET" {
+			atomic.AddInt32(&ti.oldPass, 1)
+			ti.oldAuth = r.Header.Get("Authorization")
+			w.WriteHeader(ti.oldStatus)
+			if ti.oldStatus == 200 {
+				io.WriteString(w, `{"movedTo":"`+to+`","handoff":"PASS"}`)
+			}
+			return
 		}
+		atomic.AddInt32(&ti.oldAPI, 1)
+		if ti.hint {
+			w.Header().Set(movedHeader, to)
+		}
+		io.WriteString(w, `{"from":"old"}`)
 	}))
 	t.Cleanup(ti.old.Close)
 	t.Cleanup(ti.new.Close)
 	return ti
 }
 
+func n(v *int32) int32 { return atomic.LoadInt32(v) }
+
+// loggedInTo is a CLI whose saved login is on base, running a command that needs a login.
 func loggedInTo(t *testing.T, base string) *client {
 	t.Helper()
 	setHome(t, t.TempDir())
@@ -66,25 +78,57 @@ func loggedInTo(t *testing.T, base string) *client {
 		t.Fatal(err)
 	}
 	c, _ := newTestClient(base, "old_token")
+	c.followMoves = true
 	return c
+}
+
+// call makes one request the way a command does and returns which instance answered.
+func call(t *testing.T, c *client, method, path string) string {
+	t.Helper()
+	var body io.Reader
+	if method != "GET" {
+		body = strings.NewReader("{}")
+	}
+	resp, err := c.authed(method, path, body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got struct {
+		From string `json:"from"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&got)
+	return got.From
 }
 
 var t0 = time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 
-func TestHandoffMovesTheSavedLogin(t *testing.T) {
+func setClock(t *testing.T, now time.Time) {
+	t.Helper()
+	prev := handoffClock
+	handoffClock = func() time.Time { return now }
+	t.Cleanup(func() { handoffClock = prev })
+}
+
+func TestHandoffSwitchesOnTheFirstRead(t *testing.T) {
 	ti := startTwo(t)
 	c := loggedInTo(t, ti.old.URL)
 	var note bytes.Buffer
 	c.errOut = &note
 
-	c.maybeHandoff(t0)
-
+	// The command's first read comes back from the NEW instance: the CLI switched in between.
+	if from := call(t, c, "GET", "/api/sites/mine"); from != "new" {
+		t.Fatalf("first read answered by %q, want the new instance", from)
+	}
 	cfg := readConfig()
 	if cfg == nil || cfg.ApiUrl != ti.new.URL || cfg.Token != "new_token" {
 		t.Fatalf("config = %+v, want the new instance and token", cfg)
 	}
 	if ti.oldAuth != "Bearer old_token" {
-		t.Errorf("old instance saw auth %q", ti.oldAuth)
+		t.Errorf("old instance saw auth %q on the pass request", ti.oldAuth)
+	}
+	if ti.newAuth != "Bearer new_token" {
+		t.Errorf("new instance saw auth %q on the retried read", ti.newAuth)
 	}
 	var sent map[string]string
 	_ = json.Unmarshal([]byte(ti.newBody), &sent)
@@ -98,36 +142,97 @@ func TestHandoffMovesTheSavedLogin(t *testing.T) {
 	if !strings.Contains(note.String(), "moved to "+ti.new.URL) || !strings.Contains(note.String(), "/settings/keys") {
 		t.Errorf("note = %q", note.String())
 	}
+	// The rest of the command stays on the new instance, writes included.
+	if from := call(t, c, "POST", "/api/sites/x/y/upload"); from != "new" {
+		t.Errorf("later write answered by %q, want the new instance", from)
+	}
+	if n(&ti.oldAPI) != 1 || n(&ti.oldPass) != 1 || n(&ti.newTrade) != 1 {
+		t.Errorf("old api=%d pass=%d, new trade=%d; want 1, 1, 1", n(&ti.oldAPI), n(&ti.oldPass), n(&ti.newTrade))
+	}
+}
+
+// An instance that does not use this costs nothing: no header, so the CLI never asks.
+func TestNoHeaderNoExtraRequest(t *testing.T) {
+	ti := startTwo(t)
+	ti.hint = false
+	c := loggedInTo(t, ti.old.URL)
+	for i := 0; i < 3; i++ {
+		if from := call(t, c, "GET", "/api/sites/mine"); from != "old" {
+			t.Fatalf("answered by %q", from)
+		}
+	}
+	c.finishMove()
+	if n(&ti.oldPass) != 0 || n(&ti.newTrade) != 0 || n(&ti.newAPI) != 0 {
+		t.Fatalf("extra requests: pass=%d trade=%d new=%d", n(&ti.oldPass), n(&ti.newTrade), n(&ti.newAPI))
+	}
+	if st := readMoveState(); st.CheckedAt != 0 || st.MovedTo != "" {
+		t.Fatalf("state written without a header: %+v", st)
+	}
+}
+
+// A command that already changed something finishes where it started; the switch comes after.
+func TestHandoffWaitsUntilAWriteCommandIsDone(t *testing.T) {
+	ti := startTwo(t)
+	c := loggedInTo(t, ti.old.URL)
+	if from := call(t, c, "POST", "/api/sites/a/b/fork"); from != "old" {
+		t.Fatalf("write answered by %q, want the old instance", from)
+	}
+	// A read later in the same command also stays on the old instance.
+	if from := call(t, c, "GET", "/api/sites/a/b"); from != "old" {
+		t.Fatalf("read after a write answered by %q, want the old instance", from)
+	}
+	if cfg := readConfig(); cfg.ApiUrl != ti.old.URL {
+		t.Fatalf("config switched mid-command: %+v", cfg)
+	}
+	if n(&ti.oldPass) != 0 {
+		t.Fatalf("asked for a pass mid-command")
+	}
+	c.finishMove()
+	if cfg := readConfig(); cfg.ApiUrl != ti.new.URL || cfg.Token != "new_token" {
+		t.Fatalf("config after the command = %+v, want the new instance", cfg)
+	}
 }
 
 func TestHandoffOnlyOnce(t *testing.T) {
 	ti := startTwo(t)
 	c := loggedInTo(t, ti.old.URL)
-	c.maybeHandoff(t0)
+	call(t, c, "GET", "/api/sites/mine")
 	// The user later points the CLI back at the old instance on purpose: never moved again.
 	_ = writeConfig(Config{ApiUrl: ti.old.URL, Token: "old_again"})
+	setClock(t, time.Now().Add(30*24*time.Hour))
 	c2, _ := newTestClient(ti.old.URL, "old_again")
-	c2.maybeHandoff(t0.Add(30 * 24 * time.Hour))
-	if hits := atomic.LoadInt32(&ti.oldHits); hits != 1 {
-		t.Fatalf("old instance asked %d times, want 1", hits)
+	c2.followMoves = true
+	if from := call(t, c2, "GET", "/api/sites/mine"); from != "old" {
+		t.Fatalf("answered by %q, want the old instance", from)
+	}
+	c2.finishMove()
+	if n(&ti.oldPass) != 1 {
+		t.Fatalf("asked for a pass %d times, want 1", n(&ti.oldPass))
 	}
 	if cfg := readConfig(); cfg.ApiUrl != ti.old.URL {
 		t.Fatalf("config moved again: %+v", cfg)
 	}
 }
 
-func TestHandoffAsksAtMostOnceADay(t *testing.T) {
+// A switch that did not work is tried again at most once a day, and the command still works.
+func TestFailedHandoffIsRetriedAtMostOnceADay(t *testing.T) {
 	ti := startTwo(t)
-	ti.oldStatus = 204 // not moved
+	ti.newStatus = 403 // no account on the new instance
 	c := loggedInTo(t, ti.old.URL)
-	c.maybeHandoff(t0)
-	c.maybeHandoff(t0.Add(23 * time.Hour))
-	if hits := atomic.LoadInt32(&ti.oldHits); hits != 1 {
-		t.Fatalf("asked %d times within a day, want 1", hits)
+	setClock(t, t0)
+	if from := call(t, c, "GET", "/api/sites/mine"); from != "old" {
+		t.Fatalf("answered by %q, want the old instance", from)
 	}
-	c.maybeHandoff(t0.Add(25 * time.Hour))
-	if hits := atomic.LoadInt32(&ti.oldHits); hits != 2 {
-		t.Fatalf("asked %d times after a day, want 2", hits)
+	setClock(t, t0.Add(23*time.Hour))
+	call(t, c, "GET", "/api/sites/mine")
+	c.finishMove()
+	if n(&ti.oldPass) != 1 || n(&ti.newTrade) != 1 {
+		t.Fatalf("within a day: pass=%d trade=%d, want 1 and 1", n(&ti.oldPass), n(&ti.newTrade))
+	}
+	setClock(t, t0.Add(25*time.Hour))
+	call(t, c, "GET", "/api/sites/mine")
+	if n(&ti.oldPass) != 2 {
+		t.Fatalf("after a day: pass=%d, want 2", n(&ti.oldPass))
 	}
 	if cfg := readConfig(); cfg.ApiUrl != ti.old.URL || cfg.Token != "old_token" {
 		t.Fatalf("config changed: %+v", cfg)
@@ -138,30 +243,40 @@ func TestHandoffNeverWithAnEnvToken(t *testing.T) {
 	ti := startTwo(t)
 	c := loggedInTo(t, ti.old.URL)
 	t.Setenv("GLANCE_TOKEN", "glk_key")
-	c.maybeHandoff(t0)
-	if hits := atomic.LoadInt32(&ti.oldHits); hits != 0 {
-		t.Fatalf("asked %d times with GLANCE_TOKEN set", hits)
+	if from := call(t, c, "GET", "/api/sites/mine"); from != "old" {
+		t.Fatalf("answered by %q, want the old instance", from)
+	}
+	c.finishMove()
+	if n(&ti.oldPass) != 0 {
+		t.Fatalf("asked for a pass with GLANCE_TOKEN set")
 	}
 }
 
 func TestHandoffLeavesEverythingOnFailure(t *testing.T) {
 	cases := map[string]func(ti *twoInstances){
-		"new instance refuses": func(ti *twoInstances) { ti.newStatus = 403 },
-		"insecure target":      func(ti *twoInstances) { ti.movedTo = "http://team.example.com" },
-		"target is itself":     func(ti *twoInstances) { ti.movedTo = ti.old.URL },
-		"garbage target":       func(ti *twoInstances) { ti.movedTo = "not a url" },
+		"old instance gives no pass": func(ti *twoInstances) { ti.oldStatus = 204 },
+		"new instance refuses":       func(ti *twoInstances) { ti.newStatus = 403 },
+		"insecure target":            func(ti *twoInstances) { ti.movedTo = "http://team.example.com" },
+		"target is itself":           func(ti *twoInstances) { ti.movedTo = ti.old.URL },
+		"garbage target":             func(ti *twoInstances) { ti.movedTo = "not a url" },
 	}
 	for name, tweak := range cases {
 		t.Run(name, func(t *testing.T) {
 			ti := startTwo(t)
 			tweak(ti)
 			c := loggedInTo(t, ti.old.URL)
-			c.maybeHandoff(t0)
+			if from := call(t, c, "GET", "/api/sites/mine"); from != "old" {
+				t.Fatalf("answered by %q, want the old instance", from)
+			}
+			c.finishMove()
 			if cfg := readConfig(); cfg.ApiUrl != ti.old.URL || cfg.Token != "old_token" {
 				t.Fatalf("config changed: %+v", cfg)
 			}
 			if st := readMoveState(); st.MovedTo != "" {
 				t.Fatalf("recorded a move: %+v", st)
+			}
+			if c.baseURL != ti.old.URL || c.token != "old_token" {
+				t.Fatalf("client switched: %s", c.baseURL)
 			}
 		})
 	}
@@ -171,9 +286,25 @@ func TestHandoffSkipsATokenNotFromLogin(t *testing.T) {
 	ti := startTwo(t)
 	loggedInTo(t, ti.old.URL)
 	c, _ := newTestClient(ti.old.URL, "SOMETHING-ELSE") // not the saved token
-	c.maybeHandoff(t0)
-	if hits := atomic.LoadInt32(&ti.oldHits); hits != 0 {
-		t.Fatalf("asked %d times", hits)
+	c.followMoves = true
+	call(t, c, "GET", "/api/sites/mine")
+	c.finishMove()
+	if n(&ti.oldPass) != 0 {
+		t.Fatalf("asked for a pass %d times", n(&ti.oldPass))
+	}
+}
+
+// login, logout and the rest do not follow a move: only the commands that need a login do.
+func TestHeaderIgnoredOutsideLoginCommands(t *testing.T) {
+	ti := startTwo(t)
+	c := loggedInTo(t, ti.old.URL)
+	c.followMoves = false
+	if from := call(t, c, "GET", "/api/sites/mine"); from != "old" {
+		t.Fatalf("answered by %q", from)
+	}
+	c.finishMove()
+	if n(&ti.oldPass) != 0 {
+		t.Fatalf("asked for a pass")
 	}
 }
 
@@ -223,7 +354,7 @@ func TestLoginBackToTheOldInstanceSticks(t *testing.T) {
 func TestLogoutKeepsTheMoveRecord(t *testing.T) {
 	ti := startTwo(t)
 	c := loggedInTo(t, ti.old.URL)
-	c.maybeHandoff(t0)
+	call(t, c, "GET", "/api/sites/mine")
 	lc, _ := newTestClient("", "")
 	_ = lc.logout()
 	if st := readMoveState(); st.MovedTo == "" {

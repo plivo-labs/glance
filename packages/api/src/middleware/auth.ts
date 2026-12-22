@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { createMiddleware } from 'hono/factory'
 import { getUserById } from '../db/repo'
+import { MOVED_HEADER, movedTargetFor } from '../lib/cli-handoff'
 import { bearerToken, readCredential } from '../lib/session'
 import type { AppEnv } from '../types'
 
@@ -66,6 +67,17 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
   // re-deriving `startsWith('Bearer ')` here.
   c.set('authKind', !cookieAuthed(c) && bearerToken(c) !== null ? 'cli' : 'web')
   await next()
+  // CLI handoff (lib/cli-handoff.ts): on an instance people moved away from, tell a `glance login`
+  // CLI whose account moved where to go. A header on a response it already gets, so the CLI never
+  // has to ask, and an instance that does not set CLI_HANDOFF_TO adds nothing (a plain env read).
+  const moved = movedTargetFor(c.env, credential.kind, c.get('user'), bearerToken(c))
+  if (moved) {
+    try {
+      c.res.headers.set(MOVED_HEADER, moved.to)
+    } catch {
+      // A response with immutable headers (a passed-through fetch): skip it, the next one carries it.
+    }
+  }
 })
 
 // Methods that CHANGE control-plane state. A key without the control grant may still read

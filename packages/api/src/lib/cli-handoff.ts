@@ -12,7 +12,7 @@
 // - the account's email is in CLI_HANDOFF_DOMAIN and the sign-in proved the mailbox.
 //
 // What the target accepts: a pass signed with the shared secret, addressed to its own APP_URL,
-// unexpired and not used before, for a non-admin account that already exists there and whose CLI access was
+// unexpired and not used before (a row in cli_handoffs), for a non-admin account that already exists there and whose CLI access was
 // never revoked. A pass never creates an account.
 
 import { envText } from './env'
@@ -160,4 +160,22 @@ export function handoffClaims(env: HandoffEnv, to: string, email: string, nowSec
     exp: nowSeconds + HANDOFF_TTL_SECONDS,
     jti: crypto.randomUUID(),
   }
+}
+
+/** Response header that tells a CLI its account moved (set by requireAuth, read by the CLI). */
+export const MOVED_HEADER = 'X-Glance-Moved-To'
+
+/** Source side: the target for this caller, or null. One rule for the header and for the pass.
+ *  A provider (OIDC) token also reads as 'cli' and is a compact JWS (three parts); only a token
+ *  `glance login` minted here counts. */
+export function movedTargetFor(
+  env: HandoffEnv,
+  credentialKind: 'session' | 'cli' | 'key',
+  user: { email: string; mailboxProven?: true },
+  bearer: string | null,
+): { to: string; domain: string; secret: string } | null {
+  const target = handoffTarget(env)
+  if (!target || !handoffEligible(credentialKind, user, target.domain)) return null
+  if (bearer === null || bearer.split('.').length === 3) return null
+  return target
 }
