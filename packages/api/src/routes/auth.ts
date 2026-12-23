@@ -481,7 +481,14 @@ auth.post('/cli/handoff', classicCliLogin, async (c) => {
   const domain = claims.email.slice(claims.email.lastIndexOf('@') + 1)
   if (hd !== '*' && domain !== hd) return c.json({ error: 'forbidden' }, 403)
   const [row] = await db
-    .select({ id: users.id, email: users.email, name: users.name, role: users.role, cliRevokedAt: users.cliRevokedAt })
+    .select({
+      id: users.id,
+      email: users.email,
+      name: users.name,
+      role: users.role,
+      cliRevokedAt: users.cliRevokedAt,
+      oidcSub: users.oidcSub,
+    })
     .from(users)
     .where(eq(users.email, claims.email.toLowerCase()))
     .limit(1)
@@ -490,6 +497,10 @@ auth.post('/cli/handoff', classicCliLogin, async (c) => {
   // Never an admin: the shared secret must not be able to mint admin access. They run `glance login`.
   const isAdmin = row.role !== 'member' || row.email.toLowerCase() === envText(c.env.SUPERADMIN_EMAIL).toLowerCase()
   if (isAdmin) return c.json({ error: 'forbidden' }, 403)
+  // The SSO-only rule (findOrCreateIdentity): while the provider's groups decide access, an account
+  // it owns signs in through the provider and nothing else. A pass stands for a sign-in on the old
+  // instance, so it must not get in either, or it would keep access the provider has since removed.
+  if (row.oidcSub && isOidcSyncEnabled(c.env)) return c.json({ error: 'forbidden' }, 403)
   // The new token lives no longer than the one it replaces: a move is not a fresh sign-in.
   const accessToken = await createCliToken(c, toSessionUser(row), handoffTokenTtl(claims, now, CLI_TTL))
   return c.json({ accessToken, apiUrl: new URL(c.env.APP_URL).origin }, 200, { 'cache-control': 'no-store' })

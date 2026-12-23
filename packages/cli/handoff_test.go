@@ -492,3 +492,57 @@ func TestDispatchFollowsAMove(t *testing.T) {
 		}
 	})
 }
+
+// Both login flows complete a refused move: these run the real login(), so deleting the
+// completeRefusedMove call in loginout.go or oidc.go fails them.
+func TestLoginCompletesARefusedMove(t *testing.T) {
+	const oldURL = "https://public.example.com"
+	refusedFor := func(t *testing.T, to string) {
+		t.Helper()
+		setHome(t, t.TempDir())
+		t.Setenv("GLANCE_TOKEN", "")
+		t.Setenv("GLANCE_API_URL", "")
+		writeMoveState(moveState{RefusedFrom: oldURL, RefusedTo: origin(to), CheckedAt: t0.Unix()})
+	}
+	moved := func(t *testing.T, to string) {
+		t.Helper()
+		if st := readMoveState(); st.MovedTo != origin(to) || st.MovedFrom != oldURL {
+			t.Fatalf("state after login = %+v, want moved to %s", st, to)
+		}
+		t.Setenv("GLANCE_API_URL", oldURL)
+		if got := apiBase(); got != origin(to) {
+			t.Fatalf("apiBase() = %q, want the new instance for the old env URL", got)
+		}
+	}
+
+	t.Run("glance's own login", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/auth/cli/start":
+				io.WriteString(w, `{"deviceCode":"DC","userCode":"WXYZ","verificationUri":"https://v","interval":0}`)
+			case "/api/auth/cli/poll":
+				io.WriteString(w, `{"status":"complete","accessToken":"by_hand"}`)
+			default:
+				w.WriteHeader(404)
+			}
+		}))
+		defer srv.Close()
+		refusedFor(t, srv.URL)
+		c, _ := newTestClient(srv.URL, "")
+		if err := c.login(); err != nil {
+			t.Fatalf("login: %v", err)
+		}
+		moved(t, srv.URL)
+	})
+
+	t.Run("the provider's login", func(t *testing.T) {
+		setHome(t, t.TempDir())
+		p := newFakeProvider(t, "id")
+		refusedFor(t, p.srv.URL)
+		c, _ := newTestClient(p.srv.URL, "")
+		if err := c.login(); err != nil {
+			t.Fatalf("login: %v", err)
+		}
+		moved(t, p.srv.URL)
+	})
+}

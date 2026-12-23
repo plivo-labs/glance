@@ -275,6 +275,27 @@ describe('POST /cli/handoff (target)', () => {
     expect([...t.kv.store.keys()].filter((k) => k.startsWith('cli:'))).toEqual([])
   })
 
+  test('SSO-only rule: with provider group sync on, a provider-owned account is refused', async () => {
+    for (const sync of [{ OIDC_ADMIN_GROUP: 'glance-admins' }, { OIDC_GROUP_PREFIX: 'glance-' }]) {
+      const t = target(sync)
+      const id = await seedUser(t.db, { email: 'ada@example.com' })
+      await t.db.update(users).set({ oidcSub: 'https://idp.example.com sub-1' }).where(eq(users.id, id))
+      const { handoff } = await passFor('ada@example.com')
+      expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(403)
+      expect([...t.kv.store.keys()].filter((k) => k.startsWith('cli:'))).toEqual([])
+      // An account the provider does not own still moves on the same instance.
+      await seedUser(t.db, { email: 'bea@example.com' })
+      const { handoff: plain } = await passFor('bea@example.com')
+      expect((await t.req('/api/auth/cli/handoff', post(plain))).status).toBe(200)
+    }
+    // Without the sync, a provider-linked account is like any other.
+    const t = target()
+    const id = await seedUser(t.db, { email: 'ada@example.com' })
+    await t.db.update(users).set({ oidcSub: 'https://idp.example.com sub-1' }).where(eq(users.id, id))
+    const { handoff } = await passFor('ada@example.com')
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(200)
+  })
+
   test('a request without a genuine pass writes nothing', async () => {
     const t = target()
     await seedUser(t.db, { email: 'ada@example.com' })
