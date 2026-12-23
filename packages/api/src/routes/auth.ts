@@ -1,9 +1,9 @@
 import { CodeChallengeMethod, decodeIdToken, generateCodeVerifier, generateState } from 'arctic'
-import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull, lt, or } from 'drizzle-orm'
 import { type Context, Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie'
-import { events, sites as sitesTable, users } from '../db/schema'
+import { cliHandoffs, events, sites as sitesTable, users } from '../db/schema'
 import { bootstrapSuperadminByEmail, createPersonalSpace, superadminStatus, toSessionUser } from '../db/repo'
 import { NEWEST_RELEASE_DATE } from '../whats-new/catalog'
 import { requireAuth } from '../middleware/auth'
@@ -12,6 +12,14 @@ import { canPublishPublicly, publicSitesEnabled } from '../lib/public-sites'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
 import { MovedSpacesUnavailable, movedSpaces } from '../lib/moved-spaces'
+import {
+  handoffClaims,
+  handoffSecret,
+  handoffTokenTtl,
+  movedTargetFor,
+  signHandoff,
+  verifyHandoff,
+} from '../lib/cli-handoff'
 import {
   acceptedGoogleEmail,
   createGoogle,
@@ -37,6 +45,8 @@ import { isOidcSyncEnabled, syncOidcAccess } from '../lib/oidc-access'
 import { cliOidcConfig, isClassicCliOpen } from '../lib/oidc-bearer'
 import {
   bearerToken,
+  CLI_TTL,
+  cliTokenExpiry,
   createCliToken,
   createSession,
   destroyCliToken,
@@ -423,6 +433,77 @@ auth.post('/cli/approve', classicCliLogin, requireAuth, async (c) => {
   )
   await c.env.GLANCE_SESSIONS.delete(`cli_user:${userCode.toUpperCase()}`)
   return c.json({ ok: true })
+})
+
+// --- CLI handoff between instances (lib/cli-handoff.ts) ---
+
+// Source instance: a pass for a `glance login` CLI whose account moved to the other instance.
+// 204 = nothing to do (not configured here, an API key, another domain, or no mailbox proof).
+// The CLI only asks after requireAuth told it so, with the MOVED_HEADER response header.
+auth.get('/cli/handoff', requireAuth, async (c) => {
+  const user = c.get('user')
+  const target = movedTargetFor(c.env, c.get('credential').kind, user, bearerToken(c))
+  if (!target) return c.body(null, 204)
+  const now = Math.floor(Date.now() / 1000)
+  // The pass carries when this token expires, so the move cannot extend the login.
+  const tokenExp = await cliTokenExpiry(c, bearerToken(c) ?? '')
+  const handoff = await signHandoff(target.secret, handoffClaims(c.env, target.to, user.email, now, tokenExp))
+  return c.json({ movedTo: target.to, handoff }, 200, { 'cache-control': 'no-store' })
+})
+
+// Target instance: trade a pass from the source for a CLI token here. The account must already
+// exist here and be allowed to sign in; a pass works once.
+//
+// The route takes no credential, so the signature is checked before anything is read or written:
+// a request without a genuine pass touches neither KV nor the database. There is no rate limit for
+// the same reason (a counter would be a KV write per anonymous request), and a pass cannot be guessed.
+auth.post('/cli/handoff', classicCliLogin, async (c) => {
+  const secret = handoffSecret(c.env)
+  if (!secret) return c.json({ error: 'not_found' }, 404)
+  const db = c.get('db')
+
+  const body = await c.req.json<{ handoff?: unknown }>().catch(() => ({}) as { handoff?: unknown })
+  const now = Math.floor(Date.now() / 1000)
+  const claims =
+    typeof body.handoff === 'string' ? await verifyHandoff(secret, body.handoff, c.env.APP_URL, now) : null
+  if (!claims) return c.json({ error: 'invalid_handoff' }, 401)
+  // Single use, atomically: the pass id is a primary key, so of two requests with the same pass
+  // exactly one inserts the row. Marks older than a day (a pass lives a minute) are cleared here.
+  const claimed = await db
+    .insert(cliHandoffs)
+    .values({ jti: claims.jti, usedAt: now })
+    .onConflictDoNothing()
+    .returning({ jti: cliHandoffs.jti })
+  if (claimed.length === 0) return c.json({ error: 'invalid_handoff' }, 401)
+  await db.delete(cliHandoffs).where(lt(cliHandoffs.usedAt, now - 86_400))
+
+  const hd = envText(c.env.ALLOWED_HD).toLowerCase()
+  const domain = claims.email.slice(claims.email.lastIndexOf('@') + 1)
+  if (hd !== '*' && domain !== hd) return c.json({ error: 'forbidden' }, 403)
+  const [row] = await db
+    .select({
+      id: users.id,
+      email: users.email,
+      name: users.name,
+      role: users.role,
+      cliRevokedAt: users.cliRevokedAt,
+      oidcSub: users.oidcSub,
+    })
+    .from(users)
+    .where(eq(users.email, claims.email.toLowerCase()))
+    .limit(1)
+  // No account here, or its CLI access was revoked (offboarding): the person signs in normally.
+  if (!row || row.cliRevokedAt !== null) return c.json({ error: 'forbidden' }, 403)
+  // Never an admin: the shared secret must not be able to mint admin access. They run `glance login`.
+  const isAdmin = row.role !== 'member' || row.email.toLowerCase() === envText(c.env.SUPERADMIN_EMAIL).toLowerCase()
+  if (isAdmin) return c.json({ error: 'forbidden' }, 403)
+  // The SSO-only rule (findOrCreateIdentity): while the provider's groups decide access, an account
+  // it owns signs in through the provider and nothing else. A pass stands for a sign-in on the old
+  // instance, so it must not get in either, or it would keep access the provider has since removed.
+  if (row.oidcSub && isOidcSyncEnabled(c.env)) return c.json({ error: 'forbidden' }, 403)
+  // The new token lives no longer than the one it replaces: a move is not a fresh sign-in.
+  const accessToken = await createCliToken(c, toSessionUser(row), handoffTokenTtl(claims, now, CLI_TTL))
+  return c.json({ accessToken, apiUrl: new URL(c.env.APP_URL).origin }, 200, { 'cache-control': 'no-store' })
 })
 
 // --- helpers ---

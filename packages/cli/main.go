@@ -50,7 +50,7 @@ var authedCmds = map[string]func(*client, []string) error{
 func dispatch(cmd string, rest []string) error {
 	switch cmd {
 	case "login":
-		return newClient(apiBase(), "", os.Stdout).login()
+		return newClient(loginBase(), "", os.Stdout).login()
 	case "version":
 		fmt.Println(version)
 		return nil
@@ -82,7 +82,12 @@ func dispatch(cmd string, rest []string) error {
 		// then fail every request with `unsupported protocol scheme ""`. apiBase()'s local-dev
 		// fallback keeps the clean "Not logged in" path intact when neither is set: the base is
 		// non-empty, the token is not, and requireAuth() catches it.
-		return run(newClient(apiBase(), apiToken(), os.Stdout), rest)
+		// followMoves: if the instance says this account moved, the CLI follows (handoff.go).
+		c := newClient(apiBase(), apiToken(), os.Stdout)
+		c.followMoves = true
+		err := run(c, rest)
+		c.finishMove()
+		return err
 	}
 	printHelp()
 	if cmd != "" {

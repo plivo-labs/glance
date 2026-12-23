@@ -474,3 +474,10 @@ export type NewApiKey = typeof apiKeys.$inferInsert
 export type Visibility = Site['visibility']
 export type SpaceType = Space['type']
 export type ThreadStatus = CommentThread['status']
+
+// Used CLI handoff passes (lib/cli-handoff.ts): one row per pass traded on this instance. The
+// primary key is what makes a pass single-use; rows older than a day are deleted by the route.
+export const cliHandoffs = sqliteTable('cli_handoffs', {
+  jti: text('jti').primaryKey(),
+  usedAt: integer('usedAt').notNull(),
+})

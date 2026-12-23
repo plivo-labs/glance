@@ -162,6 +162,7 @@ func (c *client) oidcLogin(cfg *cliOidc) error {
 			if err := writeConfig(Config{ApiUrl: c.baseURL, Oidc: session}); err != nil {
 				return err
 			}
+			completeRefusedMove(c.baseURL, handoffClock())
 			fmt.Fprintln(c.out, "\n✓ Logged in.")
 			return nil
 		case "authorization_pending":

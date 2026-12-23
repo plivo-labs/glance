@@ -185,6 +185,24 @@ Page requests only reach the worker if `run_worker_first` covers them. On the in
 "run_worker_first": ["/*", "!/assets/*"]
 ```
 
+### Moving CLI logins to the new instance
+
+People who signed the CLI in to the old address keep using it after the handover unless they run `glance login` again. Three settings move them over on their next command, with nothing for them to do:
+
+| Where | Setting | Value |
+|---|---|---|
+| Both instances | `CLI_HANDOFF_SECRET` (secret) | the same random string, at least 32 characters (`openssl rand -hex 32`) |
+| Old address | `CLI_HANDOFF_TO` | the new instance, for example `https://internal.yourcompany.com` |
+| Old address | `CLI_HANDOFF_DOMAIN` | the email domain that moved, for example `yourcompany.com` |
+
+The CLI never asks on its own. The old instance adds an `X-Glance-Moved-To` header to its normal API responses, only for a `glance login` token of an account in that domain (on an open-signup instance, one whose sign-in proved the mailbox). A CLI that sees it asks the old instance for a pass: short-lived (1 minute), single-use, signed with the shared secret. It trades the pass on the new instance for a CLI token for the same account, saves it, and prints a short note. If the header arrives on a command's first read, that command already runs on the new instance (a deploy publishes there); otherwise the switch happens when the command is done. An instance that does not set these settings sends no header and gets no extra request. The new instance never creates an account this way, and refuses an address outside its own `ALLOWED_HD`, one whose CLI access was revoked, any admin account, and (while `OIDC_ADMIN_GROUP` or `OIDC_GROUP_PREFIX` is set) any account the provider owns, which must sign in through the provider. A refused person is told so: the CLI prints the `glance login` command for the new address, once a day, and that login completes the move. The new token lives no longer than the one it replaces, so a move never extends a login.
+
+The new instance must use Glance's own CLI login. If it signs CLIs in through the provider (`OIDC_CLI_CLIENT_ID`), it answers every pass with `410` and everyone gets the `glance login` note instead.
+
+Anyone who holds `CLI_HANDOFF_SECRET` can get CLI access as any non-admin account on the new instance, so treat it like a signing key: generate it, set it as a secret on the two workers, and keep it nowhere else. Remove all three settings once everyone has moved.
+
+Single use is enforced in the database (the `cli_handoffs` table, migration `0035`), so apply migrations on the new instance before setting the secret. The CLI moves once only, and never when `GLANCE_TOKEN` is set. Someone who wants to publish on the old address on purpose uses an API key from its `/settings/keys`, as the note says. Leave the settings off, or remove them, and nothing changes.
+
 ## OIDC sign-in (optional)
 
 Any OpenID Connect provider (Okta, Microsoft Entra ID, Keycloak, Authentik, …) can sign people in, next to or instead of Google. Register a web application with redirect URI `https://glance.<your-subdomain>.workers.dev/api/auth/oidc/callback`, then:
