@@ -23,6 +23,14 @@ type twoInstances struct {
 	hint                 bool   // old instance sends the moved header
 	oldStatus, newStatus int
 	movedTo              string // what the old one names as the target ("" = the new server)
+	body                 string // ordinary response body ("" = {"from":"old"|"new"})
+}
+
+func (ti *twoInstances) answer(from string) string {
+	if ti.body != "" {
+		return ti.body
+	}
+	return `{"from":"` + from + `"}`
 }
 
 func startTwo(t *testing.T) *twoInstances {
@@ -39,7 +47,7 @@ func startTwo(t *testing.T) *twoInstances {
 		}
 		atomic.AddInt32(&ti.newAPI, 1)
 		ti.newAuth = r.Header.Get("Authorization")
-		io.WriteString(w, `{"from":"new"}`)
+		io.WriteString(w, ti.answer("new"))
 	}))
 	ti.old = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		to := ti.movedTo
@@ -59,7 +67,7 @@ func startTwo(t *testing.T) *twoInstances {
 		if ti.hint {
 			w.Header().Set(movedHeader, to)
 		}
-		io.WriteString(w, `{"from":"old"}`)
+		io.WriteString(w, ti.answer("old"))
 	}))
 	t.Cleanup(ti.old.Close)
 	t.Cleanup(ti.new.Close)
@@ -360,4 +368,127 @@ func TestLogoutKeepsTheMoveRecord(t *testing.T) {
 	if st := readMoveState(); st.MovedTo == "" {
 		t.Fatal("logout removed the move record")
 	}
+}
+
+// The saved login belongs to another instance: GLANCE_API_URL points this command somewhere else
+// and the saved token goes along (as it always has). A moved header from there must not replace
+// the saved login.
+func TestHandoffNeverReplacesAnotherInstancesLogin(t *testing.T) {
+	ti := startTwo(t)
+	setHome(t, t.TempDir())
+	t.Setenv("GLANCE_TOKEN", "")
+	t.Setenv("GLANCE_API_URL", ti.old.URL)
+	if err := writeConfig(Config{ApiUrl: "https://first.example.com", Token: "first_token"}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := newTestClient(apiBase(), apiToken())
+	c.followMoves = true
+	if from := call(t, c, "GET", "/api/sites/mine"); from != "old" {
+		t.Fatalf("answered by %q", from)
+	}
+	c.finishMove()
+	if n(&ti.oldPass) != 0 || n(&ti.newTrade) != 0 {
+		t.Fatalf("tried to move: pass=%d trade=%d", n(&ti.oldPass), n(&ti.newTrade))
+	}
+	if cfg := readConfig(); cfg.ApiUrl != "https://first.example.com" || cfg.Token != "first_token" {
+		t.Fatalf("saved login replaced: %+v", cfg)
+	}
+}
+
+// A refused move says so, with the command that switches by hand; that login then completes the
+// move, so a shell setting that still names the old instance keeps working.
+func TestRefusedMoveSaysSoAndALoginCompletesIt(t *testing.T) {
+	for _, status := range []int{403, 410} {
+		ti := startTwo(t)
+		ti.newStatus = status
+		c := loggedInTo(t, ti.old.URL)
+		var note bytes.Buffer
+		c.errOut = &note
+		if from := call(t, c, "GET", "/api/sites/mine"); from != "old" {
+			t.Fatalf("%d: answered by %q, want the old instance", status, from)
+		}
+		want := "GLANCE_API_URL=" + ti.new.URL + " glance login"
+		if !strings.Contains(note.String(), want) || !strings.Contains(note.String(), "still using "+ti.old.URL) {
+			t.Fatalf("%d: note = %q, want it to contain %q", status, note.String(), want)
+		}
+		if st := readMoveState(); st.MovedTo != "" || st.RefusedTo != ti.new.URL || st.RefusedFrom != ti.old.URL {
+			t.Fatalf("%d: state = %+v", status, st)
+		}
+		// Said once a day, not on every command.
+		note.Reset()
+		call(t, c, "GET", "/api/sites/mine")
+		c.finishMove()
+		if note.Len() != 0 {
+			t.Fatalf("%d: note repeated: %q", status, note.String())
+		}
+
+		// A login somewhere else changes nothing.
+		completeRefusedMove("https://elsewhere.example.com", t0)
+		if st := readMoveState(); st.MovedTo != "" {
+			t.Fatalf("%d: unrelated login recorded a move: %+v", status, st)
+		}
+		// The login the note asked for completes the move.
+		_ = writeConfig(Config{ApiUrl: ti.new.URL, Token: "by_hand"})
+		completeRefusedMove(ti.new.URL, t0)
+		if st := readMoveState(); st.MovedTo != ti.new.URL || st.MovedFrom != ti.old.URL {
+			t.Fatalf("%d: state after login = %+v", status, st)
+		}
+		t.Setenv("GLANCE_API_URL", ti.old.URL)
+		if got := apiBase(); got != ti.new.URL {
+			t.Fatalf("%d: apiBase() = %q, want the new instance for the old env URL", status, got)
+		}
+		t.Setenv("GLANCE_API_URL", "")
+	}
+}
+
+// A problem that is not a refusal (the new instance is down, or does not know the feature) stays
+// silent: there is nothing the person should do.
+func TestUnreachableTargetPrintsNothing(t *testing.T) {
+	for _, status := range []int{404, 500, 503} {
+		ti := startTwo(t)
+		ti.newStatus = status
+		c := loggedInTo(t, ti.old.URL)
+		var note bytes.Buffer
+		c.errOut = &note
+		call(t, c, "GET", "/api/sites/mine")
+		if note.Len() != 0 {
+			t.Fatalf("%d: printed %q", status, note.String())
+		}
+		if st := readMoveState(); st.RefusedTo != "" {
+			t.Fatalf("%d: recorded a refusal: %+v", status, st)
+		}
+	}
+}
+
+// dispatch() wiring: these drive real commands, so removing followMoves or finishMove from
+// main.go fails them (the tests above call the client directly and would not notice).
+func TestDispatchFollowsAMove(t *testing.T) {
+	t.Run("a read command switches before it runs", func(t *testing.T) {
+		ti := startTwo(t)
+		ti.body = "[]"
+		loggedInTo(t, ti.old.URL)
+		if err := dispatch("list", nil); err != nil {
+			t.Fatalf("dispatch(list): %v", err)
+		}
+		if cfg := readConfig(); cfg.ApiUrl != ti.new.URL || cfg.Token != "new_token" {
+			t.Fatalf("config = %+v, want the new instance", cfg)
+		}
+		if n(&ti.newAPI) != 1 {
+			t.Fatalf("the list ran on the new instance %d times, want 1", n(&ti.newAPI))
+		}
+	})
+	t.Run("a write command finishes, then the CLI switches", func(t *testing.T) {
+		ti := startTwo(t)
+		ti.body = "{}"
+		loggedInTo(t, ti.old.URL)
+		if err := dispatch("notifications", []string{"--read"}); err != nil {
+			t.Fatalf("dispatch(notifications --read): %v", err)
+		}
+		if n(&ti.oldAPI) != 1 || n(&ti.newAPI) != 0 {
+			t.Fatalf("old=%d new=%d, want the write on the old instance only", n(&ti.oldAPI), n(&ti.newAPI))
+		}
+		if cfg := readConfig(); cfg.ApiUrl != ti.new.URL || cfg.Token != "new_token" {
+			t.Fatalf("config = %+v, want the new instance after the command", cfg)
+		}
+	})
 }

@@ -24,8 +24,10 @@ import (
 //     switches right there and the command runs on the new instance (a deploy publishes there).
 //     If the command already changed something, it finishes where it started and the CLI
 //     switches afterwards.
-//   - A switch that did not work (no account on the new instance, say) is tried again at most
-//     once a day.
+//   - A switch that did not work is tried again at most once a day. If the new instance refused
+//     it (an admin, or no account there yet), the CLI says so and prints the `glance login`
+//     command for the new address; that login completes the move.
+//   - Only the saved login for the instance that sent the header is ever replaced.
 //   - Never with GLANCE_TOKEN set: an API key on the command line is how someone publishes to the
 //     old instance on purpose (the server also never gives a key a pass).
 //   - Once only. After a move the CLI never asks again, so a later, deliberate switch back sticks.
@@ -46,6 +48,10 @@ type moveState struct {
 	MovedTo   string `json:"movedTo,omitempty"`
 	MovedAt   string `json:"movedAt,omitempty"`
 	CheckedAt int64  `json:"checkedAt,omitempty"` // unix seconds of the last ask
+	// A move the new instance refused (an admin, or no account there yet): where from and where
+	// to. A later `glance login` to RefusedTo completes the move (completeRefusedMove).
+	RefusedFrom string `json:"refusedFrom,omitempty"`
+	RefusedTo   string `json:"refusedTo,omitempty"`
 }
 
 func movePath() string { return filepath.Join(configDir(), "moved.json") }
@@ -106,8 +112,11 @@ func (c *client) canFollowMove() bool {
 	if st.CheckedAt != 0 && handoffClock().Sub(time.Unix(st.CheckedAt, 0)) < handoffCheckEvery {
 		return false
 	}
+	// Only the saved login for THIS instance may be replaced. With GLANCE_API_URL pointing
+	// somewhere else, the saved token belongs to another instance and must be left alone.
 	cfg := readConfig()
-	return cfg != nil && cfg.Oidc == nil && cfg.Token == c.token
+	return cfg != nil && cfg.Oidc == nil && cfg.Token == c.token &&
+		origin(cfg.ApiUrl) != "" && origin(cfg.ApiUrl) == origin(c.baseURL)
 }
 
 // finishMove runs after a command: if the instance said this account moved but the command had
@@ -170,6 +179,17 @@ func (c *client) handoff(now time.Time) bool {
 	status = resp.StatusCode
 	_ = json.NewDecoder(resp.Body).Decode(&got)
 	resp.Body.Close()
+	if status == 403 || status == 410 {
+		// The new instance will not take this account from a pass (an admin, no account there
+		// yet, or it signs CLIs in another way). Say so, or the person keeps publishing here
+		// without knowing; and remember it, so the login below completes the move.
+		st.RefusedFrom, st.RefusedTo = from, to
+		writeMoveState(st)
+		fmt.Fprintf(c.errOut, "note: your Glance account moved to %s, but this CLI could not switch on its own,\n", to)
+		fmt.Fprintf(c.errOut, "      so it is still using %s. To switch, run this once:\n", from)
+		fmt.Fprintf(c.errOut, "      GLANCE_API_URL=%s glance login\n", to)
+		return false
+	}
 	if status != 200 || got.AccessToken == "" {
 		return false
 	}
@@ -183,6 +203,17 @@ func (c *client) handoff(now time.Time) bool {
 	fmt.Fprintf(c.errOut, "      GLANCE_API_URL=%s GLANCE_TOKEN=\"$(cat <key-file>)\" glance deploy <path>\n", from)
 	c.baseURL, c.token, c.moveHint = to, got.AccessToken, ""
 	return true
+}
+
+// completeRefusedMove runs after a successful `glance login` to api. If that is the instance an
+// earlier move was refused for, the move is now done by hand: record it, so a GLANCE_API_URL that
+// still names the old instance is read as the new one, exactly as after an automatic move.
+func completeRefusedMove(api string, now time.Time) {
+	st := readMoveState()
+	if st.MovedTo != "" || st.RefusedTo == "" || origin(api) != st.RefusedTo {
+		return
+	}
+	writeMoveState(moveState{MovedFrom: st.RefusedFrom, MovedTo: st.RefusedTo, MovedAt: now.UTC().Format(time.RFC3339), CheckedAt: now.Unix()})
 }
 
 // movedBase maps a GLANCE_API_URL that names the instance this CLI moved away from to the one it

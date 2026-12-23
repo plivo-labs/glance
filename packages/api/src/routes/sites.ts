@@ -33,7 +33,8 @@ import { parseExpiry } from '../lib/expiry'
 import { resolveIndexPath } from '../lib/extract'
 import { siteFeedColumns, toFeedRow } from '../lib/site-feed'
 import { computeSiteInsights } from '../lib/site-insights'
-import { readSessionOrBearer } from '../lib/session'
+import { MOVED_HEADER, movedTargetFor } from '../lib/cli-handoff'
+import { bearerToken, readCredential } from '../lib/session'
 import { fetchAccessFacts, isSharedFromFacts, resolveSite, resolveSiteForAccess } from '../lib/site-access'
 import { deliverSlack, type SlackRecipient, slackDepsFromEnv, slackEnabled } from '../lib/slack'
 import { storageAllows } from '../lib/quota'
@@ -384,7 +385,12 @@ sites.get('/:spaceSlug/:siteSlug', async (c) => {
   // canReplace stay bound to the DIRECT role only), and the file manifest — in ONE slug-keyed
   // db.batch. Cookie (browser viewer) OR CLI Bearer token (`glance read`) — both mint the same
   // gated URL.
-  const user = await readSessionOrBearer(c)
+  const credential = await readCredential(c)
+  const user = credential?.user ?? null
+  // CLI handoff (lib/cli-handoff.ts): this is the only call `glance read` makes and it skips
+  // requireAuth, so the "your account moved" header is set here too. An env read, no I/O.
+  const moved = credential && movedTargetFor(c.env, credential.kind, credential.user, bearerToken(c))
+  if (moved) c.header(MOVED_HEADER, moved.to)
   const filesStmt = db
     .select({ path: filesTable.path })
     .from(filesTable)

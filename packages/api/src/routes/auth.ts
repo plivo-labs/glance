@@ -12,7 +12,14 @@ import { canPublishPublicly, publicSitesEnabled } from '../lib/public-sites'
 import { sanitizeAvatarUrl } from '../lib/avatar'
 import { bootstrapDecision } from '../lib/bootstrap'
 import { MovedSpacesUnavailable, movedSpaces } from '../lib/moved-spaces'
-import { handoffClaims, handoffSecret, movedTargetFor, signHandoff, verifyHandoff } from '../lib/cli-handoff'
+import {
+  handoffClaims,
+  handoffSecret,
+  handoffTokenTtl,
+  movedTargetFor,
+  signHandoff,
+  verifyHandoff,
+} from '../lib/cli-handoff'
 import {
   acceptedGoogleEmail,
   createGoogle,
@@ -38,6 +45,8 @@ import { isOidcSyncEnabled, syncOidcAccess } from '../lib/oidc-access'
 import { cliOidcConfig, isClassicCliOpen } from '../lib/oidc-bearer'
 import {
   bearerToken,
+  CLI_TTL,
+  cliTokenExpiry,
   createCliToken,
   createSession,
   destroyCliToken,
@@ -436,7 +445,9 @@ auth.get('/cli/handoff', requireAuth, async (c) => {
   const target = movedTargetFor(c.env, c.get('credential').kind, user, bearerToken(c))
   if (!target) return c.body(null, 204)
   const now = Math.floor(Date.now() / 1000)
-  const handoff = await signHandoff(target.secret, handoffClaims(c.env, target.to, user.email, now))
+  // The pass carries when this token expires, so the move cannot extend the login.
+  const tokenExp = await cliTokenExpiry(c, bearerToken(c) ?? '')
+  const handoff = await signHandoff(target.secret, handoffClaims(c.env, target.to, user.email, now, tokenExp))
   return c.json({ movedTo: target.to, handoff }, 200, { 'cache-control': 'no-store' })
 })
 
@@ -479,7 +490,8 @@ auth.post('/cli/handoff', classicCliLogin, async (c) => {
   // Never an admin: the shared secret must not be able to mint admin access. They run `glance login`.
   const isAdmin = row.role !== 'member' || row.email.toLowerCase() === envText(c.env.SUPERADMIN_EMAIL).toLowerCase()
   if (isAdmin) return c.json({ error: 'forbidden' }, 403)
-  const accessToken = await createCliToken(c, toSessionUser(row))
+  // The new token lives no longer than the one it replaces: a move is not a fresh sign-in.
+  const accessToken = await createCliToken(c, toSessionUser(row), handoffTokenTtl(claims, now, CLI_TTL))
   return c.json({ accessToken, apiUrl: new URL(c.env.APP_URL).origin }, 200, { 'cache-control': 'no-store' })
 })
 

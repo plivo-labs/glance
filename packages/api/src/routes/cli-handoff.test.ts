@@ -7,6 +7,7 @@ import { MOVED_HEADER, signHandoff, verifyHandoff } from '../lib/cli-handoff'
 import { makeDb, makeKv, seedApiKey, seedUser } from '../test/harness'
 import type { AppEnv, SessionUser } from '../types'
 import { auth } from './auth'
+import { sites } from './sites'
 
 // Two instances in one test: SOURCE (people moved away from it) and TARGET (they moved to it).
 const SHARED_SECRET = 'k'.repeat(40)
@@ -28,6 +29,7 @@ function instance(env: Record<string, unknown>) {
     await next()
   })
   app.route('/api/auth', auth)
+  app.route('/api/sites', sites)
   const req = (path: string, init: RequestInit = {}) => app.request(path, init, bindings)
   /** A `glance login` token for this user, stored the way /cli/approve stores it. */
   const cliToken = async (user: SessionUser) => {
@@ -99,6 +101,12 @@ describe('GET /cli/handoff (source)', () => {
     const t2 = await s.cliToken({ id: unproven, email: 'bo@example.com', name: null, role: 'member' })
     expect((await s.req('/api/auth/cli/handoff', bearer(t2))).status).toBe(204)
 
+    // A single-domain source sets no mailbox mark; the same unmarked account gets a pass there.
+    const single = source({ ALLOWED_HD: 'example.com' })
+    const sid = await seedUser(single.db, { email: 'bo@example.com' })
+    const t4 = await single.cliToken({ id: sid, email: 'bo@example.com', name: null, role: 'member' })
+    expect((await single.req('/api/auth/cli/handoff', bearer(t4))).status).toBe(200)
+
     const off = source({ CLI_HANDOFF_TO: undefined })
     const id = await seedUser(off.db, { email: 'ada@example.com' })
     const t3 = await off.cliToken({ id, email: 'ada@example.com', name: null, role: 'member', mailboxProven: true })
@@ -141,6 +149,19 @@ describe('the moved header (source)', () => {
     expect((await s.req(me)).headers.get(MOVED_HEADER)).toBeNull()
   })
 
+  test('also on the viewer route, the only call `glance read` makes (it skips requireAuth)', async () => {
+    const s = source()
+    const id = await seedUser(s.db, { email: 'ada@example.com' })
+    const token = await s.cliToken({ id, email: 'ada@example.com', name: null, role: 'member', mailboxProven: true })
+    const res = await s.req('/api/sites/nobody/nothing', bearer(token))
+    expect(res.headers.get(MOVED_HEADER)).toBe(TARGET_URL)
+    // Signed out, or with an API key: nothing.
+    expect((await s.req('/api/sites/nobody/nothing')).headers.get(MOVED_HEADER)).toBeNull()
+    const key = generateApiKey()
+    await seedApiKey(s.db, { userId: id, hash: await hashApiKey(key) })
+    expect((await s.req('/api/sites/nobody/nothing', bearer(key))).headers.get(MOVED_HEADER)).toBeNull()
+  })
+
   test('never on an instance that does not hand off (the target, or nothing set)', async () => {
     for (const inst of [target(), source({ CLI_HANDOFF_TO: undefined }), source({ CLI_HANDOFF_SECRET: undefined })]) {
       const id = await seedUser(inst.db, { email: 'ada@example.com' })
@@ -170,6 +191,35 @@ describe('POST /cli/handoff (target)', () => {
     const me = await t.req('/api/auth/me', bearer(body.accessToken))
     expect(me.status).toBe(200)
     expect(await me.json()).toMatchObject({ id: 'team-ada', email: 'ada@example.com' })
+  })
+
+  test('the new token lives no longer than the one it replaces', async () => {
+    // Source: the CLI token has 3 days left (KV reports a key's expiry when listing).
+    const s = source()
+    const id = await seedUser(s.db, { email: 'ada@example.com' })
+    const token = await s.cliToken({ id, email: 'ada@example.com', name: null, role: 'member', mailboxProven: true })
+    const now = Math.floor(Date.now() / 1000)
+    const list = s.kv.list
+    s.kv.list = ((o?: { prefix?: string }) =>
+      o?.prefix === `cli:${token}`
+        ? Promise.resolve({ keys: [{ name: `cli:${token}`, expiration: now + 3 * 86_400 }], list_complete: true })
+        : list(o)) as typeof s.kv.list
+    const { handoff } = (await (await s.req('/api/auth/cli/handoff', bearer(token))).json()) as { handoff: string }
+
+    const t = target()
+    await seedUser(t.db, { email: 'ada@example.com' })
+    expect((await t.req('/api/auth/cli/handoff', post(handoff))).status).toBe(200)
+    const [key] = [...t.kv.store.keys()].filter((k) => k.startsWith('cli:'))
+    const ttl = t.kv.ttls.get(key) ?? 0
+    expect(ttl).toBeGreaterThan(3 * 86_400 - 120)
+    expect(ttl).toBeLessThanOrEqual(3 * 86_400)
+
+    // When the source cannot say, the usual 30 days.
+    const { handoff: plain } = await passFor('bea@example.com')
+    await seedUser(t.db, { email: 'bea@example.com' })
+    expect((await t.req('/api/auth/cli/handoff', post(plain))).status).toBe(200)
+    const other = [...t.kv.store.keys()].filter((k) => k.startsWith('cli:') && k !== key)[0]
+    expect(t.kv.ttls.get(other)).toBe(30 * 86_400)
   })
 
   test('a pass works once', async () => {

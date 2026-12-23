@@ -5,6 +5,7 @@ import {
   handoffEligible,
   handoffSecret,
   handoffTarget,
+  handoffTokenTtl,
   signHandoff,
   verifyHandoff,
 } from './cli-handoff'
@@ -50,20 +51,45 @@ describe('handoffTarget', () => {
 
 describe('handoffEligible', () => {
   const proven = { email: 'Ada@Example.com', mailboxProven: true as const }
+  const OPEN = true // source is open sign-up
 
   test('a CLI login with a proven mailbox in the domain', () => {
-    expect(handoffEligible('cli', proven, 'example.com')).toBe(true)
+    expect(handoffEligible('cli', proven, 'example.com', OPEN)).toBe(true)
   })
 
   test('never an API key or a browser session', () => {
-    expect(handoffEligible('key', proven, 'example.com')).toBe(false)
-    expect(handoffEligible('session', proven, 'example.com')).toBe(false)
+    expect(handoffEligible('key', proven, 'example.com', OPEN)).toBe(false)
+    expect(handoffEligible('session', proven, 'example.com', OPEN)).toBe(false)
   })
 
-  test('never without mailbox proof, or outside the domain', () => {
-    expect(handoffEligible('cli', { email: 'ada@example.com' }, 'example.com')).toBe(false)
-    expect(handoffEligible('cli', { email: 'ada@other.com', mailboxProven: true }, 'example.com')).toBe(false)
-    expect(handoffEligible('cli', { email: 'ada@sub.example.com', mailboxProven: true }, 'example.com')).toBe(false)
+  test('open sign-up source: never without mailbox proof, or outside the domain', () => {
+    expect(handoffEligible('cli', { email: 'ada@example.com' }, 'example.com', OPEN)).toBe(false)
+    expect(handoffEligible('cli', { email: 'ada@other.com', mailboxProven: true }, 'example.com', OPEN)).toBe(false)
+    expect(handoffEligible('cli', { email: 'ada@sub.example.com', mailboxProven: true }, 'example.com', OPEN)).toBe(
+      false,
+    )
+  })
+
+  test('single-domain source: its sign-in required the domain, so no mark is needed', () => {
+    expect(handoffEligible('cli', { email: 'ada@example.com' }, 'example.com', false)).toBe(true)
+    expect(handoffEligible('cli', { email: 'ada@other.com' }, 'example.com', false)).toBe(false)
+    expect(handoffEligible('key', { email: 'ada@example.com' }, 'example.com', false)).toBe(false)
+  })
+})
+
+describe('handoffTokenTtl', () => {
+  const base = { v: 1 as const, email: 'a@example.com', iss: 'x', aud: 'y', exp: NOW + 60, jti: 'j'.repeat(16) }
+  const MONTH = 30 * 86_400
+
+  test('no longer than the token it replaces', () => {
+    expect(handoffTokenTtl({ ...base, tokenExp: NOW + 3 * 86_400 }, NOW, MONTH)).toBe(3 * 86_400)
+  })
+
+  test('never longer than the usual life, never under a minute, usual life when unknown', () => {
+    expect(handoffTokenTtl({ ...base, tokenExp: NOW + 90 * 86_400 }, NOW, MONTH)).toBe(MONTH)
+    expect(handoffTokenTtl({ ...base, tokenExp: NOW + 5 }, NOW, MONTH)).toBe(60)
+    expect(handoffTokenTtl({ ...base, tokenExp: NOW - 500 }, NOW, MONTH)).toBe(60)
+    expect(handoffTokenTtl(base, NOW, MONTH)).toBe(MONTH)
   })
 })
 

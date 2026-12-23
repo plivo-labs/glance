@@ -9,13 +9,16 @@
 // - CLI_HANDOFF_TO, CLI_HANDOFF_DOMAIN and CLI_HANDOFF_SECRET are set;
 // - the caller signed in with `glance login` (a CLI token). An API key never gets one: using a key
 //   on the source is how someone publishes there on purpose;
-// - the account's email is in CLI_HANDOFF_DOMAIN and the sign-in proved the mailbox.
+// - the account's email is in CLI_HANDOFF_DOMAIN, and on an open-signup source the sign-in proved
+//   the mailbox (a single-domain source already required the domain to get in).
 //
 // What the target accepts: a pass signed with the shared secret, addressed to its own APP_URL,
-// unexpired and not used before (a row in cli_handoffs), for a non-admin account that already exists there and whose CLI access was
-// never revoked. A pass never creates an account.
+// unexpired and not used before (a row in cli_handoffs), for a non-admin account that already
+// exists there and whose CLI access was never revoked. A pass never creates an account, and the
+// token it buys lives no longer than the one it replaces.
 
 import { envText } from './env'
+import { b64urlDecode, b64urlEncode, hmacSign, hmacVerify } from './hmac'
 
 /** The CLI trades a pass within a second or two of getting it, so a minute is plenty. */
 export const HANDOFF_TTL_SECONDS = 60
@@ -32,10 +35,14 @@ export type HandoffClaims = {
   exp: number
   /** Single-use id. */
   jti: string
+  /** When the CLI token that asked for the pass expires (unix seconds), if the source knows. The
+   *  target gives its token no longer than that, so a move never extends a login. */
+  tokenExp?: number
 }
 
 type HandoffEnv = {
   APP_URL: string
+  ALLOWED_HD?: string
   CLI_HANDOFF_TO?: string
   CLI_HANDOFF_DOMAIN?: string
   CLI_HANDOFF_SECRET?: string
@@ -77,45 +84,27 @@ export function handoffSecret(env: HandoffEnv): string | null {
   return readSecret(env)
 }
 
-/** Source side: does this caller get a pass? */
+/** Source side: does this caller get a pass? On an open-signup source the account must carry the
+ *  mailbox proof; a single-domain source sets no such mark, because its sign-in already required
+ *  the domain (the same rule as canPublishPublicly in lib/public-sites.ts). */
 export function handoffEligible(
   credentialKind: 'session' | 'cli' | 'key',
   user: { email: string; mailboxProven?: true },
   domain: string,
+  openSignup: boolean,
 ): boolean {
   if (credentialKind !== 'cli') return false
-  if (user.mailboxProven !== true) return false
+  if (openSignup && user.mailboxProven !== true) return false
   const email = user.email.toLowerCase()
   return email.slice(email.lastIndexOf('@') + 1) === domain
 }
 
 const enc = new TextEncoder()
 
-function b64url(bytes: Uint8Array): string {
-  let s = ''
-  for (const b of bytes) s += String.fromCharCode(b)
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-function fromB64url(s: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]*$/.test(s)) return null
-  try {
-    const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4))
-    return Uint8Array.from(bin, (ch) => ch.charCodeAt(0))
-  } catch {
-    return null
-  }
-}
-
-function hmacKey(secret: string, usage: 'sign' | 'verify'): Promise<CryptoKey> {
-  return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [usage])
-}
-
-/** `<payload>.<signature>`, both base64url. */
+/** `<payload>.<signature>`, both base64url (lib/hmac.ts, the one copy of this crypto). */
 export async function signHandoff(secret: string, claims: HandoffClaims): Promise<string> {
-  const payload = b64url(enc.encode(JSON.stringify(claims)))
-  const sig = await crypto.subtle.sign('HMAC', await hmacKey(secret, 'sign'), enc.encode(payload))
-  return `${payload}.${b64url(new Uint8Array(sig))}`
+  const payload = b64urlEncode(enc.encode(JSON.stringify(claims)).buffer as ArrayBuffer)
+  return `${payload}.${await hmacSign(secret, payload)}`
 }
 
 /** The claims of a genuine, unexpired pass addressed to `audience`, or null. Does not check reuse. */
@@ -129,15 +118,10 @@ export async function verifyHandoff(
   const parts = token.split('.')
   if (parts.length !== 2) return null
   const [payload, sigText] = parts
-  const sig = fromB64url(sigText)
-  if (!sig) return null
-  const ok = await crypto.subtle.verify('HMAC', await hmacKey(secret, 'verify'), sig, enc.encode(payload))
-  if (!ok) return null
-  const raw = fromB64url(payload)
-  if (!raw) return null
+  if (!payload || !sigText || !(await hmacVerify(secret, payload, sigText))) return null
   let claims: HandoffClaims
   try {
-    claims = JSON.parse(new TextDecoder().decode(raw)) as HandoffClaims
+    claims = JSON.parse(new TextDecoder().decode(b64urlDecode(payload))) as HandoffClaims
   } catch {
     return null
   }
@@ -147,11 +131,20 @@ export async function verifyHandoff(
   if (typeof claims.exp !== 'number' || claims.exp <= nowSeconds) return null
   if (claims.exp > nowSeconds + HANDOFF_TTL_SECONDS + 60) return null // no long-lived passes
   if (originOf(audience) === null || claims.aud !== originOf(audience)) return null
+  if (claims.tokenExp !== undefined && (typeof claims.tokenExp !== 'number' || !Number.isFinite(claims.tokenExp))) {
+    return null
+  }
   return claims
 }
 
 /** Source side: a fresh pass for `email`. */
-export function handoffClaims(env: HandoffEnv, to: string, email: string, nowSeconds: number): HandoffClaims {
+export function handoffClaims(
+  env: HandoffEnv,
+  to: string,
+  email: string,
+  nowSeconds: number,
+  tokenExp?: number,
+): HandoffClaims {
   return {
     v: 1,
     email: email.toLowerCase(),
@@ -159,7 +152,15 @@ export function handoffClaims(env: HandoffEnv, to: string, email: string, nowSec
     aud: to,
     exp: nowSeconds + HANDOFF_TTL_SECONDS,
     jti: crypto.randomUUID(),
+    ...(tokenExp !== undefined ? { tokenExp } : {}),
   }
+}
+
+/** Target side: how long the new token may live, in seconds. No longer than the token it replaces
+ *  (never under a minute, KV's floor), and the usual life when the source could not say. */
+export function handoffTokenTtl(claims: HandoffClaims, nowSeconds: number, usualTtl: number): number {
+  if (claims.tokenExp === undefined) return usualTtl
+  return Math.max(60, Math.min(usualTtl, Math.floor(claims.tokenExp - nowSeconds)))
 }
 
 /** Response header that tells a CLI its account moved (set by requireAuth, read by the CLI). */
@@ -175,7 +176,8 @@ export function movedTargetFor(
   bearer: string | null,
 ): { to: string; domain: string; secret: string } | null {
   const target = handoffTarget(env)
-  if (!target || !handoffEligible(credentialKind, user, target.domain)) return null
+  const openSignup = envText(env.ALLOWED_HD) === '*'
+  if (!target || !handoffEligible(credentialKind, user, target.domain, openSignup)) return null
   if (bearer === null || bearer.split('.').length === 3) return null
   return target
 }
