@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm'
 import { users } from '../db/schema'
 import { resetOidcDiscovery } from '../lib/oidc'
 import { resetOidcKeys } from '../lib/oidc-bearer'
+import { createSession } from '../lib/session'
 import { makeDb, makeKv } from '../test/harness'
 import type { AppEnv } from '../types'
 import { auth } from './auth'
@@ -294,11 +295,17 @@ describe('provider-issued bearer tokens', () => {
     const { app, env, me } = await setup({ OIDC_CLI_LEGACY: '1' })
     const start = await app.request('/api/auth/cli/start', { method: 'POST' }, env)
     const { deviceCode, userCode } = (await start.json()) as { deviceCode: string; userCode: string }
+    // The person approves in the browser, so the request carries a session cookie.
+    const signedIn = new Hono<AppEnv>().get('/', async (c) => {
+      await createSession(c, { id: 'u1', email: 'john.doe@example.com', name: null, role: 'member' })
+      return c.text('ok')
+    })
+    const cookie = ((await signedIn.request('/', {}, env)).headers.get('set-cookie') ?? '').split(';')[0]
     const approve = await app.request(
       '/api/auth/cli/approve',
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${await jwt({})}`, 'Content-Type': 'application/json' },
+        headers: { Cookie: cookie, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
         body: JSON.stringify({ userCode }),
       },
       env,
