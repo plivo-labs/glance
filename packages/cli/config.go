@@ -76,6 +76,15 @@ func writeConfig(cfg Config) error {
 // a bad base URL.
 func apiBase() string {
 	if v := strings.TrimSpace(os.Getenv("GLANCE_API_URL")); v != "" {
+		return movedBase(v)
+	}
+	return loginBase()
+}
+
+// loginBase is apiBase without following a move (handoff.go): `glance login` goes exactly where
+// the person points it, so logging in to the old instance on purpose works.
+func loginBase() string {
+	if v := strings.TrimSpace(os.Getenv("GLANCE_API_URL")); v != "" {
 		return v
 	}
 	if c := readConfig(); c != nil && c.ApiUrl != "" {

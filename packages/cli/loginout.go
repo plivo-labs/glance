@@ -72,6 +72,7 @@ func (c *client) login() error {
 			if err := writeConfig(Config{ApiUrl: api, Token: data.AccessToken}); err != nil {
 				return err
 			}
+			completeRefusedMove(api, handoffClock())
 			fmt.Fprintln(c.out, "\n✓ Logged in.")
 			return nil
 		}

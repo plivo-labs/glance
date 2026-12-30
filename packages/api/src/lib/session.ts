@@ -13,7 +13,7 @@ import { isClassicCliOpen, isOidcBearerEnabled, looksLikeJwt, verifyOidcBearer }
 
 const SESSION_COOKIE = '__Host-glance_session'
 const SESSION_TTL = 60 * 60 * 24 // 24h
-const CLI_TTL = 60 * 60 * 24 * 30 // 30d
+export const CLI_TTL = 60 * 60 * 24 * 30 // 30d
 
 // `__Host-` prefix: the browser refuses the cookie unless it is Secure, Path=/, and carries NO
 // Domain — which also blocks a sibling subdomain (the content worker, same registrable domain as
@@ -51,13 +51,22 @@ export async function destroySession(c: Context<AppEnv>): Promise<void> {
 
 // --- CLI tokens (opaque, long-lived, stored in KV; sent as Bearer by the CLI) ---
 
-export async function createCliToken(c: Context<AppEnv>, user: SessionUser): Promise<string> {
+export async function createCliToken(c: Context<AppEnv>, user: SessionUser, ttl = CLI_TTL): Promise<string> {
   const token = crypto.randomUUID()
-  await c.env.GLANCE_SESSIONS.put(`cli:${token}`, JSON.stringify(user), { expirationTtl: CLI_TTL })
+  await c.env.GLANCE_SESSIONS.put(`cli:${token}`, JSON.stringify(user), { expirationTtl: ttl })
   // Per-user index entry (same TTL) so every token a user holds is enumerable — the revocation
   // surface `revokeUserCliTokens` lists this prefix. Keyed by token so it can be deleted directly.
-  await c.env.GLANCE_SESSIONS.put(`cli_index:${user.id}:${token}`, '', { expirationTtl: CLI_TTL })
+  await c.env.GLANCE_SESSIONS.put(`cli_index:${user.id}:${token}`, '', { expirationTtl: ttl })
   return token
+}
+
+/** When a KV CLI token expires (unix seconds), or undefined when KV does not say. KV reports a
+ *  key's expiry only when listing, so this is one list call for the exact key. */
+export async function cliTokenExpiry(c: Context<AppEnv>, token: string): Promise<number | undefined> {
+  const name = `cli:${token}`
+  const { keys } = await c.env.GLANCE_SESSIONS.list({ prefix: name, limit: 1 })
+  const key = keys.find((k) => k.name === name)
+  return typeof key?.expiration === 'number' ? key.expiration : undefined
 }
 
 /** Delete a single CLI token and its per-user index entry. `glance logout` sends a Bearer

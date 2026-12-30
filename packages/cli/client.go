@@ -31,6 +31,13 @@ type client struct {
 	stdinIsTTY  bool
 	openBrowser func(string)
 	sleep       func(time.Duration)
+
+	// CLI handoff (handoff.go). followMoves is set for the commands that need a login; wrote is
+	// true once a request that changes something went out; moveHint is where the instance said
+	// this account moved, when the switch has to wait until the command is done.
+	followMoves bool
+	wrote       bool
+	moveHint    string
 }
 
 func newClient(baseURL, token string, out io.Writer) *client {
@@ -61,7 +68,26 @@ func (c *client) authed(method, path string, body io.Reader, headers map[string]
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	return c.http.Do(req)
+	if method != "GET" {
+		c.wrote = true
+	}
+	resp, err := c.http.Do(req)
+	if err != nil || !c.followMoves {
+		return resp, err
+	}
+	// The instance says this account moved (handoff.go). Before anything was changed here, switch
+	// now and ask the new instance instead; otherwise finish the command first (finishMove).
+	if resp.Header.Get(movedHeader) != "" && c.canFollowMove() {
+		if method == "GET" && body == nil && !c.wrote {
+			if c.handoff(handoffClock()) {
+				resp.Body.Close()
+				return c.authed(method, path, nil, headers)
+			}
+		} else {
+			c.moveHint = resp.Header.Get(movedHeader)
+		}
+	}
+	return resp, nil
 }
 
 // requireAuth guards commands that need a saved token, matching the JS ordering: each command
