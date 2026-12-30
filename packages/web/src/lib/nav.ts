@@ -24,11 +24,20 @@ export function newSpaceHref(location: { pathname: string; search: string }): st
 // Post-login return-URL helpers. The OAuth round-trip carries the intended path as a
 // `next` query param; these keep it same-origin so it can't become an open redirect.
 
-/** Root-relative paths only — blocks protocol-relative (`//evil.com`) and `/\evil.com`. */
+/** Same-origin, root-relative paths only, returned in the browser's normalized form. Same rule as
+ *  the API's copy (packages/api/src/routes/auth.ts). */
 export function safeNext(next: string | null | undefined): string | null {
-  if (typeof next !== 'string') return null
-  if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return null
-  return next
+  if (typeof next !== 'string' || !next.startsWith('/')) return null
+  // Parsed the way a browser parses it, so what is checked and returned is what it will open.
+  const base = 'http://localhost'
+  let url: URL
+  try {
+    url = new URL(next, base)
+  } catch {
+    return null
+  }
+  if (url.origin !== base || url.pathname.startsWith('//')) return null
+  return url.pathname + url.search + url.hash
 }
 
 /** Redirect to /login, preserving the current location as `?next=` so login returns here. */

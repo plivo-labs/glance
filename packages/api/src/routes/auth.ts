@@ -50,11 +50,20 @@ import type { AppEnv, Bindings, SessionUser } from '../types'
 // sign-in as the attacker (login CSRF).
 const OAUTH_COOKIE = '__Host-glance_oauth'
 
-/** Only allow same-origin absolute paths as a post-login redirect (no open redirect). */
-function safeNext(next: string | null | undefined): string | null {
-  if (typeof next !== 'string') return null
-  if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return null
-  return next
+/** Only allow same-origin absolute paths as a post-login redirect (no open redirect).
+ *  Same rule as the web app's copy (packages/web/src/lib/nav.ts). Exported for tests. */
+export function safeNext(next: string | null | undefined): string | null {
+  if (typeof next !== 'string' || !next.startsWith('/')) return null
+  // Parsed the way a browser parses it, so what is checked and returned is what it will open.
+  const base = 'http://localhost'
+  let url: URL
+  try {
+    url = new URL(next, base)
+  } catch {
+    return null
+  }
+  if (url.origin !== base || url.pathname.startsWith('//')) return null
+  return url.pathname + url.search + url.hash
 }
 
 interface GoogleClaims {
@@ -411,6 +420,9 @@ auth.get('/cli/poll', classicCliLogin, async (c) => {
 })
 
 auth.post('/cli/approve', classicCliLogin, requireAuth, async (c) => {
+  // Approval is a browser step: the token it mints is a full CLI login, so only a signed-in browser
+  // session may grant one.
+  if (c.get('credential').kind !== 'session') return c.json({ error: 'forbidden' }, 403)
   const { userCode } = await c.req.json<{ userCode?: string }>()
   if (!userCode) return c.json({ error: 'userCode required' }, 400)
   const deviceCode = await c.env.GLANCE_SESSIONS.get(`cli_user:${userCode.toUpperCase()}`)
