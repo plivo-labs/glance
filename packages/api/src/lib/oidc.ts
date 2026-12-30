@@ -119,7 +119,13 @@ export async function withUserinfo(
   if (!res.ok) throw new Error(`OIDC userinfo failed: ${res.status}`)
   const info = (await res.json()) as Record<string, unknown>
   if (info.sub !== claims.sub) throw new Error('OIDC userinfo subject does not match the id_token')
-  const pair = typeof claims.email === 'string' ? claims : info
+  // Okta's org authorization server puts `email` in its thin id_token but leaves out `email_verified`;
+  // userinfo then vouches for that address, and only when it returns the same one.
+  const sameAddress =
+    typeof claims.email === 'string' &&
+    typeof info.email === 'string' &&
+    claims.email.toLowerCase() === info.email.toLowerCase()
+  const pair = typeof claims.email !== 'string' || (claims.email_verified === undefined && sameAddress) ? info : claims
   return { ...info, ...claims, email: pair.email, email_verified: pair.email_verified } as OidcClaims
 }
 

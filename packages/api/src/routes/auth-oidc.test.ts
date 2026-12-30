@@ -263,6 +263,30 @@ describe('OIDC sign-in routes', () => {
     expect(await db.select().from(users)).toHaveLength(0)
   })
 
+  test('an id_token with the email but without email_verified (Okta org server) takes it from userinfo', async () => {
+    const { app, env, db } = setup()
+    const { email_verified: _verified, ...thin } = claims()
+    idTokenClaims = thin
+    userinfo = { sub: 'idp-john', email: 'john.doe@example.com', email_verified: true }
+
+    const res = await signIn(app, env)
+
+    expect(res.headers.get('location')).toBe('/dashboard')
+    expect((await db.select().from(users))[0]).toMatchObject({ email: 'john.doe@example.com' })
+  })
+
+  test("userinfo's email_verified never vouches for another address than the id_token's", async () => {
+    const { app, env, db } = setup()
+    const { email_verified: _verified, ...thin } = claims()
+    idTokenClaims = thin
+    userinfo = { sub: 'idp-john', email: 'eve@example.com', email_verified: true }
+
+    const res = await signIn(app, env)
+
+    expect(res.headers.get('location')).toBe('/login?error=denied')
+    expect(await db.select().from(users)).toHaveLength(0)
+  })
+
   test('a userinfo response for another subject is refused', async () => {
     const { app, env, db } = setup()
     userinfo = { sub: 'someone-else', email: 'eve@example.com', email_verified: true }
