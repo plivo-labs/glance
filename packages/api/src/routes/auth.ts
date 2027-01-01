@@ -89,17 +89,18 @@ async function beginOauth(
   return c.redirect(url.toString())
 }
 
-/** The callback's code + stored round-trip state, or the /login error to send the browser to. */
-async function finishOauth(
+/** Checks the callback's `state` against the signed round-trip cookie and always clears the cookie.
+ *  A provider error callback has no code, so it still proves the round-trip started here before
+ *  anything from the query string is logged. */
+async function checkOauthState(
   c: Context<AppEnv>,
   provider: OauthProvider,
-): Promise<{ code: string; stored: OauthState } | { error: string }> {
-  const code = c.req.query('code')
+): Promise<{ stored: OauthState } | { error: string }> {
   const state = c.req.query('state')
   const stored = await getSignedCookie(c, c.env.SESSION_SECRET, OAUTH_COOKIE)
   deleteCookie(c, OAUTH_COOKIE, { path: '/', secure: true })
 
-  if (!code || !state || typeof stored !== 'string') return { error: 'oauth' }
+  if (!state || typeof stored !== 'string') return { error: 'oauth' }
   let parsed: OauthState
   try {
     parsed = JSON.parse(stored)
@@ -107,7 +108,19 @@ async function finishOauth(
     return { error: 'oauth' }
   }
   if (parsed.state !== state || parsed.provider !== provider) return { error: 'state' }
-  return { code, stored: parsed }
+  return { stored: parsed }
+}
+
+/** The callback's code + stored round-trip state, or the /login error to send the browser to. */
+async function finishOauth(
+  c: Context<AppEnv>,
+  provider: OauthProvider,
+): Promise<{ code: string; stored: OauthState } | { error: string }> {
+  const code = c.req.query('code')
+  const checked = await checkOauthState(c, provider)
+  if ('error' in checked) return { error: checked.error }
+  if (!code) return { error: 'oauth' }
+  return { code, stored: checked.stored }
 }
 
 auth.get('/google', async (c) => {
@@ -174,15 +187,20 @@ auth.get('/oidc', async (c) => {
 auth.get('/oidc/callback', async (c) => {
   if (!isOidcEnabled(c.env)) return c.notFound()
   // The provider sends the browser back with `error` instead of a code when it refuses the sign-in,
-  // for instance access_denied for a user who is not assigned to the application.
+  // for instance access_denied for a user who is not assigned to the application. Check `state`
+  // against our signed cookie first, so a request without the round-trip cookie cannot write
+  // caller-chosen text into the log.
   const providerError = c.req.query('error')
   if (providerError) {
-    deleteCookie(c, OAUTH_COOKIE, { path: '/', secure: true })
+    const checked = await checkOauthState(c, 'oidc')
+    if ('error' in checked) return c.redirect(`/login?error=${checked.error}`)
     const detail = c.req.query('error_description') ?? ''
     console.warn(
       `oidc: provider refused the sign-in: ${JSON.stringify(providerError.slice(0, 60))} ${JSON.stringify(detail.slice(0, 200))}`,
     )
-    return c.redirect('/login?error=denied')
+    // Only access_denied is the user's own denial; any other provider error (server_error,
+    // temporarily_unavailable, login_required, invalid_scope, …) is a generic OAuth failure.
+    return c.redirect(`/login?error=${providerError === 'access_denied' ? 'denied' : 'oauth'}`)
   }
   const round = await finishOauth(c, 'oidc')
   if ('error' in round) return c.redirect(`/login?error=${round.error}`)

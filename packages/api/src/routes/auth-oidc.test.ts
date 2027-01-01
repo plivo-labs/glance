@@ -271,15 +271,25 @@ describe('OIDC sign-in routes', () => {
     expect(await db.select().from(users)).toHaveLength(0)
   })
 
+  /** Starts the round-trip so the callback has a valid signed state cookie. */
+  async function startRoundTrip(app: Hono<AppEnv>, env: AppEnv['Bindings']) {
+    const start = await app.request('/api/auth/oidc', {}, env)
+    return {
+      state: new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '',
+      cookie: (start.headers.get('set-cookie') ?? '').split(';')[0],
+    }
+  }
+
   test('an error from the provider (user not assigned) is logged and shown as denied, without an exchange', async () => {
     const { app, env, db } = setup()
+    const { state, cookie } = await startRoundTrip(app, env)
     const warnings: string[] = []
     const realWarn = console.warn
     console.warn = (m: string) => warnings.push(m)
     try {
       const res = await app.request(
-        '/api/auth/oidc/callback?error=access_denied&error_description=User+is+not+assigned+to+the+client+application.&state=x',
-        {},
+        `/api/auth/oidc/callback?error=access_denied&error_description=User+is+not+assigned+to+the+client+application.&state=${state}`,
+        { headers: { cookie } },
         env,
       )
       expect(res.headers.get('location')).toBe('/login?error=denied')
@@ -290,6 +300,61 @@ describe('OIDC sign-in routes', () => {
     expect(warnings[0]).toContain('not assigned')
     expect(tokenRequests).toHaveLength(0)
     expect(await db.select().from(users)).toHaveLength(0)
+  })
+
+  test('a provider error other than access_denied is logged and shown as a generic oauth failure', async () => {
+    const { app, env } = setup()
+    const { state, cookie } = await startRoundTrip(app, env)
+    const warnings: string[] = []
+    const realWarn = console.warn
+    console.warn = (m: string) => warnings.push(m)
+    try {
+      const res = await app.request(
+        `/api/auth/oidc/callback?error=server_error&error_description=Something+went+wrong.&state=${state}`,
+        { headers: { cookie } },
+        env,
+      )
+      expect(res.headers.get('location')).toBe('/login?error=oauth')
+    } finally {
+      console.warn = realWarn
+    }
+    expect(warnings[0]).toContain('server_error')
+    expect(tokenRequests).toHaveLength(0)
+  })
+
+  test('a provider error callback without the round-trip cookie is refused and not logged', async () => {
+    const { app, env } = setup()
+    const warnings: string[] = []
+    const realWarn = console.warn
+    console.warn = (m: string) => warnings.push(m)
+    let res: Response
+    try {
+      res = await app.request('/api/auth/oidc/callback?error=access_denied&error_description=spoofed&state=x', {}, env)
+    } finally {
+      console.warn = realWarn
+    }
+    expect(res.headers.get('location')).toBe('/login?error=oauth')
+    expect(warnings).toHaveLength(0)
+  })
+
+  test('a provider error callback whose state does not match the cookie is refused and not logged', async () => {
+    const { app, env } = setup()
+    const { cookie } = await startRoundTrip(app, env)
+    const warnings: string[] = []
+    const realWarn = console.warn
+    console.warn = (m: string) => warnings.push(m)
+    let res: Response
+    try {
+      res = await app.request(
+        '/api/auth/oidc/callback?error=access_denied&error_description=spoofed&state=forged',
+        { headers: { cookie } },
+        env,
+      )
+    } finally {
+      console.warn = realWarn
+    }
+    expect(res.headers.get('location')).toBe('/login?error=state')
+    expect(warnings).toHaveLength(0)
   })
 
   test('a callback whose state does not match the cookie is refused before any exchange', async () => {
